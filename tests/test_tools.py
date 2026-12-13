@@ -141,6 +141,61 @@ class ToolTests(unittest.TestCase):
         self.assertIn("exit 0", out)
         self.assertLess(elapsed, 5)
 
+    def test_pwsh_reads_stdin(self):
+        out = execute_tool(
+            "pwsh",
+            {
+                "command": "$x=[Console]::In.ReadToEnd(); Write-Output $x.ToUpper()",
+                "input": "hello stdin",
+                "timeout": 5,
+            },
+            self.cwd,
+        )
+        self.assertIn("HELLO STDIN", out)
+        self.assertIn("exit 0", out)
+
+    def test_pwsh_stdin_write_and_replace(self):
+        target = self.cwd / "note.txt"
+        target.write_text("alpha beta gamma\n", encoding="utf-8")
+        payload = '{"path":"%s","old":"beta","new":"BETA"}' % target.as_posix()
+        out = execute_tool(
+            "pwsh",
+            {
+                "command": (
+                    "$j=[Console]::In.ReadToEnd()|ConvertFrom-Json;"
+                    "$t=Get-Content $j.path -Raw;"
+                    "$t=$t.Replace($j.old,$j.new);"
+                    "[IO.File]::WriteAllText($j.path,$t)"
+                ),
+                "input": payload,
+                "timeout": 5,
+            },
+            self.cwd,
+        )
+        self.assertIn("exit 0", out)
+        self.assertEqual(
+            target.read_text(encoding="utf-8"), "alpha BETA gamma\n"
+        )
+
+    def test_pwsh_stdin_write_avoids_here_string_escaping(self):
+        content = "@'\nconst x = `t`;\n'@\n"
+        out = execute_tool(
+            "pwsh",
+            {
+                "command": (
+                    "Set-Content -NoNewline -Path tricky.js "
+                    "-Value ([Console]::In.ReadToEnd())"
+                ),
+                "input": content,
+                "timeout": 5,
+            },
+            self.cwd,
+        )
+        self.assertIn("exit 0", out)
+        self.assertEqual(
+            (self.cwd / "tricky.js").read_text(encoding="utf-8"), content
+        )
+
     def test_pwsh_output_is_capped(self):
         started = time.perf_counter()
         out = execute_tool(

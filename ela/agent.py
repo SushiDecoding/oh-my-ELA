@@ -694,7 +694,11 @@ class Agent:
         # destructive tail. UIs fold long details to head+tail for display;
         # the reviewer rejects payloads past its own budget (fail closed).
         if name == "pwsh":
-            return "PS> " + str(args.get("command") or "")
+            command = str(args.get("command") or "")
+            stdin = args.get("input")
+            if isinstance(stdin, str) and stdin:
+                return f"PS> {command}\ninput:\n{stdin}"
+            return "PS> " + command
         if name == "write":
             content = str(args.get("content") or "")
             return (

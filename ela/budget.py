@@ -21,7 +21,7 @@ from .tokens import count_tokens
 
 BASE_BUDGET = 1200
 MAX_BUDGET = 1500
-MINIMAL_BUDGET = 500
+MINIMAL_BUDGET = 600
 
 
 def _measure(

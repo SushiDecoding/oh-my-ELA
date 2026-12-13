@@ -25,8 +25,8 @@ The parser now handles nested blocks.
 
 `oh-my-elagent` 只做四件事：**流式对话、调用工具、保存会话、保持安静**。
 
-- 核心提示词 + 6 工具：**867 / 1200 tokens**；ultracode + AutoReview 全量 **974 / 1500**；
-  极简预设 **416 / 500**（`ela --tokens` 可复验）
+- 核心提示词 + 6 工具：**900 / 1200 tokens**；ultracode + AutoReview 全量 **1007 / 1500**；
+  极简预设 **488 / 600**（`ela --tokens` 可复验）
 - 两套预设：`ela` 进入上次使用的预设，`ela -std` 标准，`ela -smp` 极简（200 词提示、
   仅 `pwsh`、模型自管上下文）
 - 全屏 TUI（alternate screen）：左上角 ELA ASCII logo、主界面无背景填充、可滚动
@@ -182,13 +182,17 @@ ela --tokens                 # 打印提示词预算
 - `ela -smp`：极简预设，参考 Microsoft [FreeHand](https://github.com/microsoft/FreeHand)：
   - 系统提示约 200 词，只给 `pwsh` 一个工具；没有 `read`/`write`/`edit`/`search`/`askuser`，
     文件和仓库操作全部通过 PowerShell 完成。
+  - `pwsh` 支持 `input` 写入 stdin：新文件用
+    `Set-Content -NoNewline -Value ([Console]::In.ReadToEnd())`，
+    局部修改直接传 JSON `{path,old,new}` 在 PowerShell 内原地替换，避免 here-string 转义；
+    大文件用 `-TotalCount` / `-Tail` / `Select-String` 读范围，不整文件倾倒。
   - 上下文不做自动裁剪或摘要，由模型自己管理；每轮 system prompt 末尾追加
     `Runtime:` 仪表（轮次、上下文占用、累计 tokens），模型可据此收尾或记笔记。
   - 不注入 `ELA.md` / `AGENTS.md`，不提供 `/goal` 和 ultracode；`/goal` 与
     `/effort ultracode on` 会直接拒绝。
   - 默认 **Auto Mode（完全访问）**，因为 FreeHand 式循环不弹审批；显式
     `--permission` / `-y` / `ELA_PERMISSION` 仍然优先。请只在可信目录使用。
-  - 提示词预算 **416 / 500 tokens**。
+  - 提示词预算 **488 / 600 tokens**。
 - 两个预设共用 `/login`、`/model`、`/resume`、`/export`、`/cot`、权限切换和会话格式；
   `ELA_PRESET=std|smp` 可为脚本指定预设，但不会写回配置。
 
@@ -386,7 +390,7 @@ tool call 只算 1 步。
 | `read` | `paths`, `start`, `end` | 带行号，单文件最多 400 行，支持批量 |
 | `write` | `path`, `content` | 原子写入，保留 LF，自动创建目录 |
 | `edit` | `path`, `old`, `new`, `replace_all` | 精确替换；歧义时报错并给出行号 |
-| `pwsh` | `command`, `timeout` | PowerShell 7；stdin 置空；超时终止整个进程树；输出超 2 MiB 终止 |
+| `pwsh` | `command`, `input`, `timeout` | PowerShell 7；`input` 写入 stdin；超时终止整个进程树；输出超 2 MiB 终止 |
 | `search` | `pattern`, `path`, `mode` | `content` / `files` / `count`；files 为递归 glob；count 按次数降序并给汇总；跳过 node_modules 等 |
 | `askuser` | `question`, `options` | 让用户在 2-4 个选项中选择，或选择 Other 自行输入 |
 | `task` | `description`, `prompt` | 仅 ultracode；启动子 agent，多个调用并行；子 agent 深度允许时同样可用 |
@@ -399,9 +403,10 @@ tool call 只算 1 步。
 输出上限：读取 24k 字符，命令 16k 字符，搜索内容 100 条结果、`mode=files` 200 个文件。
 
 `pwsh` 的 `timeout` 会终止整个子进程树：Windows 使用 kill-on-close Job Object，
-POSIX 使用独立进程组 + SIGKILL；stdin 固定为 DEVNULL。等待期间每 50ms 检查一次
+POSIX 使用独立进程组 + SIGKILL。默认 stdin 为 DEVNULL；传入 `input` 时写入调用方的
+stdin 并关闭，用于免转义写文件和回答 stdin 提示。等待期间每 50ms 检查一次
 输出文件大小，stdout+stderr 超过 2 MiB 立即终止并返回错误，避免无限输出
-写满磁盘或吃光内存。交互式命令不会挂死 agent。
+写满磁盘或吃光内存。交互式命令（需要 TTY）仍然不可用，请改用非交互参数。
 每次调用都带 `-NoProfile -NonInteractive`，并设置 `$ErrorActionPreference='Stop'`
 和 UTF-8 输出；命令结束后用 `$?` / `$LASTEXITCODE` 还原退出码。
 `search mode=files` 对不含 `/` 的 pattern 按 basename 递归匹配，深层文件不会漏；
@@ -425,25 +430,25 @@ Auto Mode **不弹审批**、放开所有路径；Ask / AutoReview 在写、编�
 ```text
 $ ela --tokens
   base system       291
-  base tools        576
-  base total        867
+  base tools        609
+  base total        900
   base budget      1200
-  base headroom     333
+  base headroom     300
   max system        315
-  max tools         659
-  max total         974
+  max tools         692
+  max total        1007
   max budget       1500
-  max headroom      526
-  smp system        307
-  smp tools         109
-  smp total         416
-  smp budget        500
-  smp headroom       84
+  max headroom      493
+  smp system        346
+  smp tools         142
+  smp total         488
+  smp budget        600
+  smp headroom      112
 ```
 
 `base` 是 6 工具常规模式（medium effort + Ask 权限）；`max` 是 high effort +
-ultracode + AutoReview（含 `askuser` 和 `task`）；`smp` 是极简预设（200 词提示 +
-仅 `pwsh`）。**1500 是硬上限**，base 上限设为 1200，smp 上限 500，都留余量：
+ultracode + AutoReview（含 `askuser` 和 `task`）；`smp` 是极简预设（约 200 词提示 +
+仅 `pwsh`）。**1500 是硬上限**，base 上限设为 1200，smp 上限 600，都留余量：
 预算贴着上限会逼着每次改工具描述都从别处抠字，反而写出更差的描述。
 
 计数使用 `tiktoken` 的 `cl100k_base`，与 DeepSeek / OpenAI 实际分词器有 ±10% 偏差，
@@ -483,7 +488,7 @@ ela/
     core.py       FullScreenUI：事件队列、生命周期、UI 接口
   providers.py /login 的端点预设（云端 + 本地）
   config.py    环境变量与 ~/.ela/config.json
-tests/         229 个单元测试 + mock/本地模型端到端验证
+tests/         233 个单元测试 + mock/本地模型端到端验证
 ```
 
 ## 设计取舍

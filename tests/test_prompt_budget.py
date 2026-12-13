@@ -55,9 +55,16 @@ class PromptBudgetTests(unittest.TestCase):
     def test_minimal_prompt_is_about_200_words(self):
         words = len(MINIMAL_SYSTEM_PROMPT.split())
         self.assertGreaterEqual(words, 180)
-        self.assertLessEqual(words, 220)
+        self.assertLessEqual(words, 240)
         self.assertIn("pwsh", MINIMAL_SYSTEM_PROMPT)
         self.assertIn("manage your own context", MINIMAL_SYSTEM_PROMPT)
+        self.assertIn("input", MINIMAL_SYSTEM_PROMPT)
+
+    def test_pwsh_advertises_stdin(self):
+        pwsh = next(
+            tool for tool in TOOLS if tool["function"]["name"] == "pwsh"
+        )
+        self.assertIn("input", pwsh["function"]["parameters"]["properties"])
 
     def test_minimal_preset_exposes_only_pwsh(self):
         for ultracode in (False, True):

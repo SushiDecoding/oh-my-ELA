@@ -517,6 +517,13 @@ class InternalMessageTests(unittest.TestCase):
         detail = agent._permission_detail("pwsh", {"command": command})
         self.assertIn("$LASTEXITCODE", detail)
 
+    def test_permission_detail_shows_stdin(self):
+        agent = self.make_agent()
+        detail = agent._permission_detail(
+            "pwsh", {"command": "iex ([Console]::In.ReadToEnd())", "input": "payload-tail"}
+        )
+        self.assertIn("payload-tail", detail)
+
 
 class MinimalPresetTests(unittest.TestCase):
     def setUp(self):

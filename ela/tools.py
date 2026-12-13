@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -30,6 +31,7 @@ MAX_COUNT_ROWS = 50
 MAX_SEARCH_FILES = 200
 MAX_COMMAND_SECONDS = 600
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024
+MAX_STDIN_BYTES = 2 * 1024 * 1024
 
 SKIP_DIRS = {
     ".git",
@@ -174,7 +176,7 @@ def _trim(text: str, limit: int = MAX_TOOL_CHARS) -> str:
     tail = limit - head
     return (
         text[:head]
-        + f"\n...[truncated {len(text) - limit} chars]...\n"
+        + f"\n...[truncated {len(text) - limit} chars; request a smaller range]...\n"
         + text[-tail:]
     )
 
@@ -364,6 +366,8 @@ PWSH_PRELUDE = (
     "{ $PSStyle.OutputRendering='PlainText' }\n"
     "try { [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false) } "
     "catch {}\n"
+    "try { [Console]::InputEncoding=[Text.UTF8Encoding]::new($false) } "
+    "catch {}\n"
     "try { $OutputEncoding=[Text.UTF8Encoding]::new($false) } catch {}\n"
 )
 PWSH_EPILOGUE = (
@@ -462,12 +466,21 @@ def _fd_size(handle) -> int:
         return 0
 
 
+def _write_stdin(pipe, data: bytes) -> None:
+    try:
+        pipe.write(data)
+        pipe.close()
+    except (BrokenPipeError, OSError, ValueError):
+        pass
+
+
 def _run_process(
     cmd,
     cwd: Path,
     env: dict[str, str],
     timeout: int,
     should_stop: Callable[[], bool] | None = None,
+    stdin_text: str | None = None,
 ) -> tuple[bool, bool, bool, str, str, int | None]:
     """Run a command; return (timed_out, overflow, cancelled, stdout, stderr, code).
 
@@ -483,7 +496,11 @@ def _run_process(
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd),
-            stdin=subprocess.DEVNULL,
+            stdin=(
+                subprocess.PIPE
+                if stdin_text is not None
+                else subprocess.DEVNULL
+            ),
             stdout=out_file,
             stderr=err_file,
             env=env,
@@ -491,6 +508,14 @@ def _run_process(
         )
         if job is not None:
             job.assign(proc)
+        if stdin_text is not None:
+            # Feed input off-thread: a child that never reads stdin must not
+            # block the wait loop that enforces the timeout.
+            threading.Thread(
+                target=_write_stdin,
+                args=(proc.stdin, stdin_text.encode("utf-8")),
+                daemon=True,
+            ).start()
         timed_out = False
         overflow = False
         cancelled = False
@@ -538,6 +563,13 @@ def tool_pwsh(
     command = args.get("command")
     if not isinstance(command, str) or not command.strip():
         raise ToolError("command must be a non-empty string")
+    stdin_text = args.get("input")
+    if stdin_text is not None and not isinstance(stdin_text, str):
+        raise ToolError("input must be a string")
+    if stdin_text is not None and len(stdin_text.encode("utf-8")) > MAX_STDIN_BYTES:
+        raise ToolError(
+            f"input exceeds {MAX_STDIN_BYTES // (1024 * 1024)} MiB"
+        )
     try:
         timeout = int(args.get("timeout") or 120)
     except (TypeError, ValueError):
@@ -571,6 +603,7 @@ def tool_pwsh(
         env,
         timeout,
         should_stop=should_stop,
+        stdin_text=stdin_text,
     )
 
     parts = []
