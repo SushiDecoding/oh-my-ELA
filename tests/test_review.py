@@ -94,6 +94,35 @@ class ReviewActionTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("reviewer unavailable", reason)
 
+    def test_oversized_payload_is_not_auto_approved(self):
+        class Completions:
+            def create(self, **kwargs):
+                raise AssertionError("oversized payloads must not be reviewed")
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=Completions())
+        )
+        ok, reason = review_action(
+            client, Config(), self.cwd, "write", {}, "a.txt", "x" * 13_000
+        )
+        self.assertFalse(ok)
+        self.assertIn("auto-review limit", reason)
+
+    def test_full_detail_reaches_the_reviewer(self):
+        seen: dict = {}
+
+        class Completions:
+            def create(self, **kwargs):
+                seen["messages"] = kwargs["messages"]
+                return response('{"safe": true, "reason": "ok"}')
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=Completions())
+        )
+        detail = "HEAD" + "x" * 5000 + "TAIL"
+        review_action(client, Config(), self.cwd, "write", {}, "a.txt", detail)
+        self.assertIn("TAIL", seen["messages"][1]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,9 @@ from .login import LoginMixin
 from .modals import EffortPermissionMixin, PermissionRequest
 from .transcript import TranscriptMixin, TranscriptModel
 
+APPROVAL_WAIT_SECONDS = 300.0
+ASKUSER_WAIT_SECONDS = 600.0
+
 
 class FullScreenUI(
     LayoutMixin,
@@ -38,6 +41,7 @@ class FullScreenUI(
         cwd: Path,
         model: str,
         verbose: bool = False,
+        show_reasoning: bool = True,
         context_window: int = 128_000,
         messages: list[dict[str, Any]] | None = None,
         notice: str | None = None,
@@ -48,6 +52,7 @@ class FullScreenUI(
         self.cwd = cwd
         self.model = model
         self.verbose = verbose
+        self.show_reasoning = show_reasoning
         self.context_window = max(1, int(context_window))
         self.context_percent = 0
         self.context_tokens = 0
@@ -195,6 +200,8 @@ class FullScreenUI(
             self._append_blank()
         elif name == "text":
             self._on_text(args[0])
+        elif name == "reasoning":
+            self._on_reasoning(args[0])
         elif name == "request_start":
             self.status_label = args[0]
         elif name == "request_finish":
@@ -258,6 +265,9 @@ class FullScreenUI(
 
     def request_start(self, label: str = "thinking") -> None:
         self._post("request_start", label)
+
+    def reasoning(self, delta: str) -> None:
+        self._post("reasoning", delta)
 
     def text(self, delta: str) -> None:
         self._post("text", delta)
@@ -350,7 +360,7 @@ class FullScreenUI(
         event = threading.Event()
         result = {"value": "User did not answer."}
         self._post("askuser_open", question, list(options), event, result)
-        if not event.wait(600):
+        if not event.wait(ASKUSER_WAIT_SECONDS):
             return "User did not answer."
         return result.get("value") or "User did not answer."
 
@@ -378,11 +388,11 @@ class FullScreenUI(
         request = PermissionRequest(
             sanitize(str(tool)),
             sanitize(str(summary))[:200],
-            sanitize(str(detail))[:1200],
+            sanitize(str(detail))[:20_000],
         )
         with self.permission_lock:
             self.permission_queue.append(request)
         self._post("permission_show")
-        if not request.event.wait(300):
+        if not request.event.wait(APPROVAL_WAIT_SECONDS):
             return False
         return request.allowed

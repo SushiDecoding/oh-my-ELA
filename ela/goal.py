@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from .agent import Agent
+from .agent import Agent, INTERNAL_FLAG
 from .ui import UI
 
 INTERNAL_PREFIX = "[ela-internal]"
@@ -35,13 +35,17 @@ class PlanningUI(UI):
 
     def __init__(self, parent: UI):
         self.parent = parent
-        self.verbose = False
+        self.verbose = getattr(parent, "verbose", False)
+        self.show_reasoning = parent.show_reasoning
         self.supports_modal_ask = parent.supports_modal_ask
         self.supports_modal_effort = parent.supports_modal_effort
         self.supports_permission_modal = parent.supports_permission_modal
 
     def text(self, delta: str) -> None:
         pass
+
+    def reasoning(self, delta: str) -> None:
+        self.parent.reasoning(delta)
 
     def turn_start(self) -> None:
         self.parent.turn_start()
@@ -88,6 +92,31 @@ class PlanningUI(UI):
 
 def _internal(text: str) -> str:
     return f"{INTERNAL_PREFIX}\n{text}"
+
+
+def mark_internal_turn(messages: list[dict[str, Any]]) -> None:
+    """Hide an internal prompt and its tool plumbing from resume/export.
+
+    Plain assistant answers stay visible: task summaries and the final goal
+    result are the useful output, while the injected prompt and the
+    read/search scaffolding are not.
+    """
+    for message in reversed(messages):
+        role = message.get("role")
+        if role == "user":
+            content = str(message.get("content") or "")
+            if content.startswith(INTERNAL_PREFIX):
+                message[INTERNAL_FLAG] = True
+            return
+        if role == "tool" or (role == "assistant" and message.get("tool_calls")):
+            message[INTERNAL_FLAG] = True
+
+
+def _rewrite_session(agent: Agent) -> None:
+    try:
+        agent.session.rewrite(agent.messages)
+    except OSError:
+        pass
 
 
 def _strip_fences(text: str) -> str:
@@ -230,7 +259,8 @@ def parse_task_status(reply: str) -> tuple[bool, str]:
         ok = match.group(1).lower() == "done"
         summary = (match.group(2) or "").strip()
         return ok, summary
-    return True, summarize_reply(reply)
+    # The task prompts require the marker; without it the task is unverified.
+    return False, "missing TASK STATUS marker"
 
 
 def summarize_reply(reply: str, limit: int = 240) -> str:
@@ -275,6 +305,7 @@ def _run_task_main(
         "TASK STATUS: failed: <reason>"
     )
     reply = agent.run(prompt)
+    mark_internal_turn(agent.messages)
     elapsed = time.perf_counter() - started
     if agent.last_failed:
         return False, "agent failed while running the task", elapsed
@@ -324,18 +355,22 @@ def run_goal(agent: Agent, ui: UI, goal: str) -> str:
         plan_reply = agent.run(_internal(PLAN_PROMPT.format(goal=goal)))
     finally:
         agent.ui = parent_ui
+        mark_internal_turn(agent.messages)
 
     if agent.cancelled():
+        _rewrite_session(agent)
         ui.warn("goal interrupted")
         ui.goal_finish(False, 0, 0)
         return ""
     if agent.last_failed:
+        _rewrite_session(agent)
         ui.error("goal planning failed")
         ui.goal_finish(False, 0, 0)
         return ""
 
     tasks = parse_plan(plan_reply)
     if not tasks:
+        _rewrite_session(agent)
         ui.error("goal planning returned no parseable tasks")
         ui.goal_finish(False, 0, 0)
         return ""
@@ -343,7 +378,8 @@ def run_goal(agent: Agent, ui: UI, goal: str) -> str:
     # The raw plan JSON is only scaffolding; keep the session transcript clean.
     if agent.messages and agent.messages[-1].get("role") == "assistant":
         agent.messages[-1]["content"] = "[ela-internal] plan created"
-        agent.session.rewrite(agent.messages)
+        agent.messages[-1][INTERNAL_FLAG] = True
+    _rewrite_session(agent)
 
     ui.goal_plan(goal, tasks)
     total = len(tasks)
@@ -415,10 +451,12 @@ def run_goal(agent: Agent, ui: UI, goal: str) -> str:
                 break
 
     if agent.cancelled():
+        _rewrite_session(agent)
         ui.warn("goal interrupted")
         ui.goal_finish(False, completed, total)
         return ""
     if failed or completed < total:
+        _rewrite_session(agent)
         ui.error(f"goal incomplete: {completed}/{total} tasks completed")
         ui.goal_finish(False, completed, total)
         return ""
@@ -436,5 +474,7 @@ def run_goal(agent: Agent, ui: UI, goal: str) -> str:
         "Task results:\n" + "\n".join(result_lines)
     )
     result = agent.run(final_prompt)
+    mark_internal_turn(agent.messages)
+    _rewrite_session(agent)
     ui.goal_finish(not agent.last_failed, completed, total)
     return result if not agent.last_failed else ""

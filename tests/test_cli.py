@@ -75,6 +75,31 @@ class RestoreSessionModelTests(unittest.TestCase):
         self.assertEqual(ui.messages, [])
 
 
+class CotCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.ui = FakeUI()
+        self.ui.show_reasoning = True
+        self.config = Config()
+        self.agent = FakeAgent()
+
+    def run_command(self, line: str) -> None:
+        handle_command(line, self.agent, self.ui, self.config, Path.cwd())
+
+    def test_bare_command_toggles(self):
+        self.run_command("/cot")
+        self.assertFalse(self.ui.show_reasoning)
+        self.assertFalse(self.config.show_reasoning)
+        self.run_command("/cot")
+        self.assertTrue(self.ui.show_reasoning)
+
+    def test_explicit_values(self):
+        self.run_command("/cot off")
+        self.assertFalse(self.ui.show_reasoning)
+        self.run_command("/cot on")
+        self.assertTrue(self.ui.show_reasoning)
+        self.assertTrue(self.config.show_reasoning)
+
+
 class CredentialTests(unittest.TestCase):
     def test_cloud_endpoint_without_key_is_not_logged_in(self):
         self.assertFalse(

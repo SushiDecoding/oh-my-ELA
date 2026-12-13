@@ -249,9 +249,18 @@ def tool_read(args: dict[str, Any], cwd: Path) -> str:
         raw_paths = [raw_paths]
     if not isinstance(raw_paths, list) or not raw_paths:
         raise ToolError("paths must be a non-empty array of strings")
-    start = int(args.get("start") or 1)
-    end = args.get("end")
-    end = int(end) if end is not None else None
+    try:
+        start = int(args.get("start") or 1)
+    except (TypeError, ValueError):
+        raise ToolError("start must be an integer")
+    raw_end = args.get("end")
+    if raw_end is None:
+        end = None
+    else:
+        try:
+            end = int(raw_end)
+        except (TypeError, ValueError):
+            raise ToolError("end must be an integer")
 
     chunks: list[str] = []
     spent = 0
@@ -458,7 +467,6 @@ def _run_process(
     cwd: Path,
     env: dict[str, str],
     timeout: int,
-    shell: bool,
     should_stop: Callable[[], bool] | None = None,
 ) -> tuple[bool, bool, bool, str, str, int | None]:
     """Run a command; return (timed_out, overflow, cancelled, stdout, stderr, code).
@@ -479,7 +487,6 @@ def _run_process(
             stdout=out_file,
             stderr=err_file,
             env=env,
-            shell=shell,
             **_popen_group_kwargs(),
         )
         if job is not None:
@@ -563,7 +570,6 @@ def tool_pwsh(
         cwd,
         env,
         timeout,
-        shell=False,
         should_stop=should_stop,
     )
 
@@ -588,12 +594,21 @@ def tool_pwsh(
 
 
 def _walk_files(root: Path):
+    root_real = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
             name for name in dirnames if name.lower() not in SKIP_DIRS_LOWER
         ]
         for name in filenames:
-            yield Path(dirpath) / name
+            path = Path(dirpath) / name
+            if path.is_symlink():
+                # A symlink file can point outside the search root; the
+                # permission layer only saw the root, so drop escaping links.
+                try:
+                    path.resolve().relative_to(root_real)
+                except (OSError, ValueError):
+                    continue
+            yield path
 
 
 @lru_cache(maxsize=4096)

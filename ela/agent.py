@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .config import Config
+from .config import Config, as_int
 from .permissions import PermissionManager, PermissionMode, parse_mode
 from .prompt import (
     build_subagent_prompt,
@@ -28,6 +28,19 @@ from .tools import execute_tool, result_headline, summarize_call
 from .ui import UI
 
 MAX_SUBAGENT_DEPTH = 2
+
+# Private message metadata (goal scaffolding). Never sent to the endpoint.
+INTERNAL_FLAG = "_ela_internal"
+
+
+def api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip private ``_``-prefixed keys before calling the endpoint."""
+    if not any(key.startswith("_") for message in messages for key in message):
+        return messages
+    return [
+        {key: value for key, value in message.items() if not key.startswith("_")}
+        for message in messages
+    ]
 
 
 @dataclass
@@ -55,12 +68,23 @@ def create_client(config: Config):
     )
 
 
-def _int_setting(value: object, default: int) -> int:
-    """Coerce a hand-edited config value without ever raising."""
-    try:
-        return int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
+def _reasoning_text(delta: Any) -> str:
+    """Extract a chain-of-thought delta across provider naming conventions.
+
+    DeepSeek / Moonshot / OpenRouter stream `reasoning_content`; some SDKs and
+    gateways use `reasoning` or `thinking`.
+    """
+    for name in ("reasoning_content", "reasoning", "thinking"):
+        value = getattr(delta, name, None)
+        if isinstance(value, str) and value:
+            return value
+    extra = getattr(delta, "model_extra", None)
+    if isinstance(extra, dict):
+        for name in ("reasoning_content", "reasoning", "thinking"):
+            value = extra.get(name)
+            if isinstance(value, str) and value:
+                return value
+    return ""
 
 
 def friendly_error(exc: Exception) -> str:
@@ -140,7 +164,7 @@ class Agent:
 
     @property
     def context_percent(self) -> int:
-        window = max(1, _int_setting(self.config.context_window, 128_000))
+        window = max(1, as_int(self.config.context_window, 128_000))
         return min(100, round(self.context_tokens * 100 / window))
 
     def _build_system_prompt(self) -> str:
@@ -221,7 +245,14 @@ class Agent:
         from .review import review_action as run_review
 
         return run_review(
-            self.client, self.config, self.cwd, tool, args, summary, detail
+            self.client,
+            self.config,
+            self.cwd,
+            tool,
+            args,
+            summary,
+            detail,
+            should_stop=self._cancelled,
         )
 
     def cancel(self) -> None:
@@ -266,7 +297,7 @@ class Agent:
         self.ui.turn_start()
 
         try:
-            limit = max(0, _int_setting(self.config.max_steps, 0))
+            limit = max(0, as_int(self.config.max_steps, 0))
             step_iter = iter(range(1, limit + 1)) if limit else itertools.count(1)
             for step in step_iter:
                 steps = step
@@ -344,7 +375,7 @@ class Agent:
             response = retry_call(
                 lambda: self.client.chat.completions.create(
                     model=self.config.model,
-                    messages=[*self.messages, request],
+                    messages=[*api_messages(self.messages), request],
                     stream=False,
                 ),
                 policy=policy,
@@ -401,6 +432,8 @@ class Agent:
         ]
         pending_results: dict[str, str] = {}
         for message in self.messages:
+            if message.get(INTERNAL_FLAG):
+                continue
             role = message.get("role")
             content = message.get("content")
             if role == "system":
@@ -471,7 +504,7 @@ class Agent:
             return
 
     def _prepare_context(self) -> None:
-        window = max(1, _int_setting(self.config.context_window, 128_000))
+        window = max(1, as_int(self.config.context_window, 128_000))
         budget = max(2000, int(window * 0.78) - self._tool_tokens)
         trimmed, dropped = trim_messages(self.messages, budget)
         if dropped:
@@ -483,7 +516,7 @@ class Agent:
     def _stream_completion(self):
         kwargs: dict[str, Any] = {
             "model": self.config.model,
-            "messages": self.messages,
+            "messages": api_messages(self.messages),
             "tools": self.tools,
             "stream": True,
         }
@@ -562,6 +595,11 @@ class Agent:
             delta = getattr(choice, "delta", None)
             if delta is None:
                 continue
+            reasoning = _reasoning_text(delta)
+            if reasoning:
+                # Display only: DeepSeek and friends reject reasoning_content in
+                # the history, so it never enters messages.
+                self.ui.reasoning(reasoning)
             text = getattr(delta, "content", None)
             if isinstance(text, str) and text:
                 content.append(text)
@@ -628,25 +666,29 @@ class Agent:
         return name, args, None
 
     def _permission_detail(self, name: str, args: dict[str, Any]) -> str:
+        # The approval modal and the AutoReview subagent both need the whole
+        # payload: a harmless-looking prefix must not be able to hide a
+        # destructive tail. UIs fold long details to head+tail for display;
+        # the reviewer rejects payloads past its own budget (fail closed).
         if name == "pwsh":
-            return "PS> " + str(args.get("command") or "")[:400]
+            return "PS> " + str(args.get("command") or "")
         if name == "write":
             content = str(args.get("content") or "")
             return (
                 f"path: {args.get('path')}\n"
                 f"bytes: {len(content.encode('utf-8'))}\n"
-                f"preview: {content[:200]}"
+                f"content:\n{content}"
             )
         if name == "edit":
             old = str(args.get("old") or "")
             new = str(args.get("new") or "")
             return (
                 f"path: {args.get('path')}\n"
-                f"old ({len(old)} chars): {old[:200]}\n"
-                f"new ({len(new)} chars): {new[:200]}"
+                f"old ({len(old)} chars):\n{old}\n"
+                f"new ({len(new)} chars):\n{new}"
             )
         if name == "task":
-            return str(args.get("prompt") or "")[:300]
+            return str(args.get("prompt") or "")
         return ""
 
     def _tool_message(self, call: dict[str, Any], content: str) -> dict[str, Any]:
@@ -850,7 +892,7 @@ class Agent:
         return content, not child.last_failed, elapsed, description
 
     def _make_subagent(self, description: str) -> "Agent":
-        parent_limit = max(0, _int_setting(self.config.max_steps, 0))
+        parent_limit = max(0, as_int(self.config.max_steps, 0))
         child_limit = 20 if parent_limit == 0 else min(20, parent_limit)
         child_config = replace(
             self.config,

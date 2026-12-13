@@ -121,7 +121,7 @@ class LayoutMixin:
                 focusable=True,
                 key_bindings=self._permission_bindings(),
             ),
-            height=Dimension.exact(12),
+            height=Dimension.exact(14),
             style="class:modal",
             wrap_lines=True,
         )
@@ -381,6 +381,14 @@ class LayoutMixin:
             self.verbose = not self.verbose
             self._post("info", f"verbose {'on' if self.verbose else 'off'}")
 
+        @kb.add("c-t")
+        def _reasoning(event):
+            self.show_reasoning = not self.show_reasoning
+            self._post(
+                "info",
+                f"reasoning {'expanded' if self.show_reasoning else 'collapsed'}",
+            )
+
         @kb.add("s-tab")
         def _cycle_permission(event):
             if self._agent is None:
@@ -460,6 +468,8 @@ class LayoutMixin:
         left.append(("class:footer", f"  ·  ctx {self.context_percent}%"))
         if self.verbose:
             left.append(("class:footer", "  ·  verbose"))
+        if not self.show_reasoning:
+            left.append(("class:footer", "  ·  cot collapsed"))
         if self.permission_open:
             hint = "y allow · n deny"
         elif not self.logged_in:

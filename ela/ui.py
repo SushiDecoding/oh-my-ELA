@@ -50,6 +50,10 @@ LOGO_LINES = [
     r" \___|____/_/ \_\ ",
 ]
 
+# Chain-of-thought gutter. Continuation lines indent to the same column.
+REASONING_GUTTER = "  ✻ "
+REASONING_CONT = "    "
+
 COMMANDS: list[tuple[str, str]] = [
     ("/help", "show commands"),
     ("/login", "pick an endpoint, then choose a model"),
@@ -64,6 +68,7 @@ COMMANDS: list[tuple[str, str]] = [
     ("/resume", "resume a past session"),
     ("/export", "export transcript as Markdown"),
     ("/verbose", "toggle full tool output"),
+    ("/cot", "toggle the model's chain of thought (expanded by default)"),
     ("/status", "configuration and prompt budget"),
     ("/exit", "quit"),
 ]
@@ -109,6 +114,28 @@ def duration(seconds: float) -> str:
 
 def terminal_width(default: int = 100) -> int:
     return shutil.get_terminal_size((default, 24)).columns
+
+
+def approval_preview(
+    detail: str, max_chars: int = 2000, max_lines: int = 10
+) -> list[str]:
+    """Head+tail view of an approval payload.
+
+    Showing only the head lets a harmless-looking prefix hide a destructive
+    tail; folding the middle keeps both ends visible.
+    """
+    text = str(detail)
+    if len(text) > max_chars:
+        half = max(1, max_chars // 2)
+        omitted = len(text) - 2 * half
+        text = f"{text[:half]}\n…[{omitted} chars omitted]…\n{text[-half:]}"
+    lines = [sanitize(line)[:200] for line in text.splitlines()]
+    if len(lines) > max_lines:
+        head = max(1, (max_lines - 1) // 2)
+        tail = max(1, max_lines - 1 - head)
+        omitted = len(lines) - head - tail
+        lines = lines[:head] + [f"…[{omitted} lines omitted]…"] + lines[-tail:]
+    return lines or [""]
 
 
 class Spinner:
@@ -285,14 +312,42 @@ class UI:
     """No-op interface; subclasses render events."""
 
     verbose = False
+    show_reasoning = True
     supports_modal_ask = True
     supports_modal_effort = False
     supports_permission_modal = False
     supports_login_modal = False
     supports_model_picker = False
 
+    # -- chain-of-thought state shared by the text UIs ---------------------
+    _reasoning_open = False
+    _reasoning_at_start = True
+
+    def _reasoning_chunks(self, delta: str, gutter: str, cont: str):
+        """Yield (is_gutter, text) so the first line gets a marker, the rest indent."""
+        for index, part in enumerate(sanitize(delta).split("\n")):
+            if index:
+                self._reasoning_at_start = True
+                yield False, "\n"
+            if not part:
+                continue
+            if self._reasoning_at_start:
+                first = not self._reasoning_open
+                self._reasoning_open = True
+                self._reasoning_at_start = False
+                yield True, gutter if first else cont
+            yield False, part
+
+    def _reasoning_needs_newline(self) -> bool:
+        return self._reasoning_open and not self._reasoning_at_start
+
+    def _reasoning_reset(self) -> None:
+        self._reasoning_open = False
+        self._reasoning_at_start = True
+
     def turn_start(self) -> None: ...
     def request_start(self, label: str = "thinking") -> None: ...
+    def reasoning(self, delta: str) -> None: ...
     def text(self, delta: str) -> None: ...
     def request_finish(self) -> None: ...
     def tool_start(self, name: str, summary: str) -> None: ...
@@ -371,16 +426,40 @@ class NullUI(UI):
 class PlainUI(UI):
     """One-shot mode: assistant text on stdout, activity on stderr."""
 
-    def __init__(self, verbose: bool = False):
+    def __init__(self, verbose: bool = False, show_reasoning: bool = True):
         self.verbose = verbose
+        self.show_reasoning = show_reasoning
         self._wrote_text = False
         self._last_char = ""
+        self._reasoning_reset()
 
     def turn_start(self) -> None:
         self._wrote_text = False
         self._last_char = ""
+        self._reasoning_reset()
+
+    def reasoning(self, delta: str) -> None:
+        """Chain of thought goes to stderr: stdout stays the answer itself."""
+        if not self.show_reasoning or not delta:
+            return
+        sys.stderr.write(
+            "".join(
+                text
+                for _, text in self._reasoning_chunks(
+                    delta, REASONING_GUTTER, REASONING_CONT
+                )
+            )
+        )
+        sys.stderr.flush()
+
+    def _close_reasoning(self) -> None:
+        if self._reasoning_needs_newline():
+            sys.stderr.write("\n")
+            sys.stderr.flush()
+        self._reasoning_reset()
 
     def text(self, delta: str) -> None:
+        self._close_reasoning()
         sys.stdout.write(delta)
         sys.stdout.flush()
         self._wrote_text = True
@@ -388,6 +467,7 @@ class PlainUI(UI):
             self._last_char = delta[-1]
 
     def request_finish(self) -> None:
+        self._close_reasoning()
         if self._wrote_text and self._last_char != "\n":
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -395,6 +475,7 @@ class PlainUI(UI):
         self._last_char = ""
 
     def tool_end(self, name, summary, result, elapsed, ok) -> None:
+        self._close_reasoning()
         marker = "ok" if ok else "failed"
         sys.stderr.write(f"[{name}] {sanitize(summary)} · {duration(elapsed)} · {marker}\n")
         if self.verbose:
@@ -419,11 +500,18 @@ class PlainUI(UI):
 
 class TerminalUI(UI):
     def __init__(
-        self, cwd: Path, model: str, verbose: bool = False, use_color: bool | None = None
+        self,
+        cwd: Path,
+        model: str,
+        verbose: bool = False,
+        use_color: bool | None = None,
+        show_reasoning: bool = True,
     ):
         self.cwd = cwd
         self.model = model
         self.verbose = verbose
+        self.show_reasoning = show_reasoning
+        self._reasoning_reset()
         self.use_color = color_enabled() if use_color is None else use_color
         self.context_percent = 0
         self.context_tokens = 0
@@ -454,6 +542,7 @@ class TerminalUI(UI):
 
     def println(self, text: str = "") -> None:
         self._stop_spinner()
+        self._close_reasoning()
         self._write(text + "\n")
 
     # -- banner / prompt ---------------------------------------------------
@@ -579,14 +668,37 @@ class TerminalUI(UI):
         self._spinner = Spinner(label, enabled=self.use_color)
         self._spinner.start()
 
+    def reasoning(self, delta: str) -> None:
+        if not self.show_reasoning or not delta:
+            return
+        self._stop_spinner()
+        if self._stream is not None:
+            self._stream.flush()
+            self._stream = None
+        self._write(
+            "".join(
+                self._paint(text, FG_FAINT if is_gutter else FG_DIM)
+                for is_gutter, text in self._reasoning_chunks(
+                    delta, REASONING_GUTTER, REASONING_CONT
+                )
+            )
+        )
+
+    def _close_reasoning(self) -> None:
+        if self._reasoning_needs_newline():
+            self._write("\n")
+        self._reasoning_reset()
+
     def text(self, delta: str) -> None:
         self._stop_spinner()
+        self._close_reasoning()
         if self._stream is None:
             self._stream = MarkdownStream(self._write, enabled=self.use_color)
         self._stream.feed(delta)
 
     def request_finish(self) -> None:
         self._stop_spinner()
+        self._close_reasoning()
         if self._stream is not None:
             self._stream.flush()
             self._stream = None
@@ -600,6 +712,7 @@ class TerminalUI(UI):
 
     def tool_end(self, name, summary, result, elapsed, ok) -> None:
         self._stop_spinner()
+        self._close_reasoning()
         dot = self._paint("●", FG_GREEN if ok else FG_RED)
         label = self._paint(sanitize(f"{name} {summary}".rstrip()), FG_WHITE)
         time_text = self._paint(duration(elapsed), FG_DIM)
@@ -674,8 +787,8 @@ class TerminalUI(UI):
         self._stop_spinner()
         self.println()
         self.println("  " + self._paint(f"permission: {tool} {summary}", FG_YELLOW))
-        for line in str(detail).splitlines()[:10]:
-            self.println("    " + self._paint(sanitize(line), FG_DIM))
+        for line in approval_preview(detail):
+            self.println("    " + self._paint(line, FG_DIM))
         answer = self.ask("Allow? [y/N] ")
         return answer.strip().lower() in {"y", "yes"}
 

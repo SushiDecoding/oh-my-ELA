@@ -7,9 +7,10 @@ from typing import Any
 
 from prompt_toolkit.lexers import Lexer
 
+from ..agent import INTERNAL_FLAG
 from ..tokens import format_int
 from ..tools import result_headline, summarize_call
-from ..ui import duration, sanitize
+from ..ui import REASONING_CONT, REASONING_GUTTER, duration, sanitize
 from .style import _INLINE
 
 def inline_fragments(text: str) -> list[tuple[str, str]]:
@@ -50,6 +51,9 @@ class TranscriptModel:
         self.kinds: list[str] = ["prose"]
         self.stream_line = ""
         self.in_code = False
+        self.reasoning_line = ""
+        self.reasoning_count = 0
+        self.reasoning_active = False
 
     # -- streamed assistant output ----------------------------------------
     def _style_stream_line(self) -> list[tuple[str, str]]:
@@ -75,8 +79,49 @@ class TranscriptModel:
         self.stream_line = ""
         return "\n"
 
+    # -- streamed chain of thought ----------------------------------------
+    def feed_reasoning(self, delta: str) -> str:
+        out: list[str] = []
+        if self.stream_line:
+            out.append(self._finish_line())
+        self.reasoning_active = True
+        for index, part in enumerate(delta.split("\n")):
+            if index and (self.reasoning_line or self.reasoning_count):
+                out.append(self._finish_reasoning_line())
+            if not part:
+                continue
+            starting = not self.reasoning_line
+            self.reasoning_line += part
+            gutter = (
+                REASONING_GUTTER if self.reasoning_count == 0 else REASONING_CONT
+            )
+            self.lines[-1] = [
+                ("class:reasoning.marker", gutter),
+                ("class:reasoning", self.reasoning_line),
+            ]
+            self.kinds[-1] = "reasoning"
+            # Keep the buffer text in sync with the lexer fragments so the
+            # gutter is part of the document, not just the styling.
+            out.append((gutter if starting else "") + part)
+        return "".join(out)
+
+    def _finish_reasoning_line(self) -> str:
+        self.lines.append([])
+        self.kinds.append("prose")
+        self.reasoning_line = ""
+        self.reasoning_count += 1
+        return "\n"
+
+    def finish_reasoning(self) -> str:
+        out = self._finish_reasoning_line() if self.reasoning_line else ""
+        self.reasoning_active = False
+        self.reasoning_count = 0
+        return out
+
     def feed(self, delta: str) -> str:
         out: list[str] = []
+        if self.reasoning_active:
+            out.append(self.finish_reasoning())
         parts = delta.split("\n")
         for index, part in enumerate(parts):
             if part:
@@ -88,7 +133,9 @@ class TranscriptModel:
         return "".join(out)
 
     def finish_request(self) -> str:
-        out = self._finish_line() if self.stream_line else ""
+        out = self.finish_reasoning() if self.reasoning_active else ""
+        if self.stream_line:
+            out += self._finish_line()
         self.in_code = False
         return out
 
@@ -99,7 +146,9 @@ class TranscriptModel:
         plain: str,
         kind: str = "prose",
     ) -> str:
-        prefix = self._finish_line() if self.stream_line else ""
+        prefix = self.finish_reasoning() if self.reasoning_active else ""
+        if self.stream_line:
+            prefix += self._finish_line()
         self.lines[-1] = fragments
         self.kinds[-1] = kind
         self.lines.append([])
@@ -114,6 +163,9 @@ class TranscriptModel:
         self.kinds = ["prose"]
         self.stream_line = ""
         self.in_code = False
+        self.reasoning_line = ""
+        self.reasoning_count = 0
+        self.reasoning_active = False
 
 class TranscriptLexer(Lexer):
     def __init__(self, owner: "FullScreenUI"):
@@ -218,6 +270,20 @@ class TranscriptMixin:
             prefix = "  error " if index == 0 else "        "
             self._append_line([("class:error", prefix + line)], prefix + line, "error")
 
+    def _on_reasoning(self, delta: str) -> None:
+        if not self.show_reasoning:
+            if not self.model_state.reasoning_active:
+                fragments = [
+                    ("class:reasoning.marker", REASONING_GUTTER),
+                    ("class:reasoning", "reasoning…"),
+                ]
+                self._append_line(fragments, REASONING_GUTTER + "reasoning…", "reasoning")
+                self.model_state.reasoning_active = True
+            return
+        self._insert_at_end(self.model_state.feed_reasoning(sanitize(delta)))
+        if self.follow:
+            self._scroll_to_end()
+
     def _on_text(self, delta: str) -> None:
         self._insert_at_end(self.model_state.feed(sanitize(delta)))
         if self.follow:
@@ -317,6 +383,8 @@ class TranscriptMixin:
             self._append_info("(earlier history omitted)")
             messages = messages[-200:]
         for message in messages:
+            if message.get(INTERNAL_FLAG):
+                continue
             role = message.get("role")
             content = message.get("content")
             if role == "user":

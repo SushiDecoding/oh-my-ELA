@@ -27,6 +27,8 @@ STYLE = Style.from_dict(
         "user.prompt": "#5fd7af bold",
         "assistant": "#d0d0d0",
         "assistant.marker": "#585858",
+        "reasoning": "#8f8f8f italic",
+        "reasoning.marker": "#5f8787",
         "bold": "bold",
         "link": "underline #87d7ff",
         "heading": "bold #ffffff",

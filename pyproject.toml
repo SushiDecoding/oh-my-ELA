@@ -12,7 +12,7 @@ license = { text = "MIT" }
 authors = [{ name = "oh-my-ELA" }]
 keywords = ["agent", "cli", "coding", "openai"]
 dependencies = [
-    "openai>=1.40",
+    "openai>=1.40,<4",
     "prompt-toolkit>=3.0.43",
     "tiktoken>=0.7",
 ]

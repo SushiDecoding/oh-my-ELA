@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import time
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 
 from ela.tools import (
     _find_pwsh,
+    _search_fallback,
     execute_tool,
     tool_edit,
     tool_read,
@@ -177,6 +179,22 @@ class ToolTests(unittest.TestCase):
         out = tool_search({"pattern": "TODO", "mode": "content"}, self.cwd)
         self.assertIn("a.py", out)
         self.assertNotIn("node_modules", out)
+
+    def test_fallback_search_skips_escaping_symlinks(self):
+        self.write("inside.txt", "TOPSECRET\n")
+        outside = Path(tempfile.mkdtemp())
+        try:
+            (outside / "secret.txt").write_text("TOPSECRET\n", encoding="utf-8")
+            link = self.cwd / "linked.txt"
+            try:
+                os.symlink(outside / "secret.txt", link)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation not permitted")
+            out = _search_fallback("TOPSECRET", self.cwd, self.cwd, "content")
+            self.assertIn("inside.txt", out)
+            self.assertNotIn("linked.txt", out)
+        finally:
+            shutil.rmtree(outside, ignore_errors=True)
 
     def test_search_single_file(self):
         self.write("a.py", "TODO\n")

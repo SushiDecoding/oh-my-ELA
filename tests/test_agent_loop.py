@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from ela.agent import Agent
+from ela.agent import INTERNAL_FLAG, Agent, api_messages
 from ela.config import Config
 from ela.permissions import PermissionManager, PermissionMode
 from ela.session import NullSession
@@ -40,12 +40,16 @@ class CaptureUI(NullUI):
     def __init__(self):
         self.warns: list[str] = []
         self.infos: list[str] = []
+        self.reasoning_chunks: list[str] = []
 
     def warn(self, message: str) -> None:
         self.warns.append(str(message))
 
     def info(self, message: str) -> None:
         self.infos.append(str(message))
+
+    def reasoning(self, delta: str) -> None:
+        self.reasoning_chunks.append(str(delta))
 
 
 class AgentLoopTests(unittest.TestCase):
@@ -357,6 +361,36 @@ class AgentLoopTests(unittest.TestCase):
         child = agent._make_subagent("child")
         self.assertEqual(child.config.max_steps, 20)
 
+    def test_reasoning_is_displayed_but_not_stored(self):
+        thought = SimpleNamespace(content=None, tool_calls=None, reasoning_content="step ")
+        thought_more = SimpleNamespace(
+            content=None, tool_calls=None, reasoning_content="one"
+        )
+        stream = [
+            chunk(thought),
+            chunk(thought_more),
+            chunk(delta("answer"), finish="stop"),
+            chunk(usage=SimpleNamespace(prompt_tokens=5, completion_tokens=2)),
+        ]
+        ui = CaptureUI()
+        agent = self.make_agent([stream], ui=ui)
+        self.assertEqual(agent.run("q"), "answer")
+        self.assertEqual("".join(ui.reasoning_chunks), "step one")
+        self.assertNotIn("step one", json.dumps(agent.messages))
+        self.assertEqual(agent.messages[-1]["content"], "answer")
+
+    def test_reasoning_alias_is_supported(self):
+        thought = SimpleNamespace(content=None, tool_calls=None, reasoning="alias")
+        stream = [
+            chunk(thought),
+            chunk(delta("ok"), finish="stop"),
+            chunk(usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1)),
+        ]
+        ui = CaptureUI()
+        agent = self.make_agent([stream], ui=ui)
+        agent.run("q")
+        self.assertEqual("".join(ui.reasoning_chunks), "alias")
+
 
     def test_cancel_stops_a_running_pwsh_tool(self):
         agent = self.make_agent([])
@@ -408,6 +442,80 @@ class AgentLoopTests(unittest.TestCase):
         self.assertFalse(agent.compact())
         self.assertEqual(agent.messages, before)
 
+
+
+class InternalMessageTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def make_agent(self):
+        return Agent(
+            Config(model="m"),
+            self.cwd,
+            NullUI(),
+            NullSession(self.cwd),
+            client=object(),
+            permissions=PermissionManager(self.cwd, PermissionMode.FULL),
+        )
+
+    def test_api_messages_strip_private_keys(self):
+        messages = [
+            {"role": "user", "content": "x", INTERNAL_FLAG: True},
+        ]
+        clean = api_messages(messages)
+        self.assertNotIn(INTERNAL_FLAG, clean[0])
+        self.assertEqual(clean[0]["content"], "x")
+
+    def test_api_messages_are_returned_unchanged_when_clean(self):
+        messages = [{"role": "user", "content": "x"}]
+        self.assertIs(api_messages(messages), messages)
+
+    def test_export_skips_flagged_messages(self):
+        agent = self.make_agent()
+        agent.messages = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "hello"},
+            {"role": "user", "content": "[ela-internal]\nGoal", INTERNAL_FLAG: True},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "1",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": "{}"},
+                    }
+                ],
+                INTERNAL_FLAG: True,
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "1",
+                "content": "hidden payload",
+                INTERNAL_FLAG: True,
+            },
+            {"role": "assistant", "content": "answer"},
+        ]
+        markdown = agent.export_markdown()
+        self.assertNotIn("hidden payload", markdown)
+        self.assertNotIn("### tool: `read`", markdown)
+        self.assertIn("answer", markdown)
+
+    def test_permission_detail_keeps_the_payload_tail(self):
+        agent = self.make_agent()
+        content = "HEAD" + "x" * 500 + "TAIL"
+        detail = agent._permission_detail(
+            "write", {"path": "a.txt", "content": content}
+        )
+        self.assertIn("HEAD", detail)
+        self.assertIn("TAIL", detail)
+        command = "echo " + "x" * 500 + " $LASTEXITCODE"
+        detail = agent._permission_detail("pwsh", {"command": command})
+        self.assertIn("$LASTEXITCODE", detail)
 
 
 if __name__ == "__main__":

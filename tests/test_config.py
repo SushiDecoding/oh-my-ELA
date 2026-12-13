@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ela.config import Config, load_config
+from ela.config import Config, has_credentials, load_config
 
 
 class LoadConfigTests(unittest.TestCase):
@@ -63,6 +63,34 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(config.model, "deepseek-chat")
         self.assertEqual(config.permission, "auto")
         self.assertEqual(config.max_steps, 0)
+
+    def test_reasoning_is_expanded_by_default(self):
+        self.assertTrue(Config().show_reasoning)
+
+    def test_show_reasoning_accepts_strings(self):
+        self.write({"show_reasoning": "off"})
+        self.assertFalse(load_config().show_reasoning)
+
+
+class LocalEndpointTests(unittest.TestCase):
+    def test_loopback_hosts_need_no_key(self):
+        for url in (
+            "http://127.0.0.1:1234/v1",
+            "http://localhost:11434/v1",
+            "http://[::1]:8080/v1",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(has_credentials(Config(base_url=url)))
+
+    def test_lookalike_hosts_are_not_local(self):
+        for url in (
+            "https://notlocalhost.example.com/v1",
+            "https://localhost.evil.io/v1",
+            "https://127.evil.com/v1",
+            "https://api.deepseek.com/v1",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(has_credentials(Config(base_url=url)))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import unittest
 
-from ela.goal import parse_plan, parse_task_status, plan_waves, summarize_reply
+from ela.agent import INTERNAL_FLAG
+from ela.goal import (
+    mark_internal_turn,
+    parse_plan,
+    parse_task_status,
+    plan_waves,
+    summarize_reply,
+)
 
 
 class GoalPlanTests(unittest.TestCase):
@@ -72,14 +79,35 @@ class GoalStatusTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(summary, "tests still fail")
 
-    def test_status_missing_is_ok_with_summary(self):
+    def test_status_missing_is_failure(self):
         ok, summary = parse_task_status("implemented the parser")
-        self.assertTrue(ok)
-        self.assertEqual(summary, "implemented the parser")
+        self.assertFalse(ok)
+        self.assertIn("TASK STATUS", summary)
 
     def test_summarize_strips_status_line(self):
         summary = summarize_reply("did work\nTASK STATUS: done")
         self.assertEqual(summary, "did work")
+
+
+class GoalInternalTurnTests(unittest.TestCase):
+    def test_marks_prompt_and_tools_but_keeps_answer(self):
+        messages = [
+            {"role": "assistant", "content": "earlier"},
+            {"role": "user", "content": "[ela-internal]\nGoal: x"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "1"}],
+            },
+            {"role": "tool", "tool_call_id": "1", "content": "result"},
+            {"role": "assistant", "content": "TASK STATUS: done"},
+        ]
+        mark_internal_turn(messages)
+        self.assertFalse(messages[0].get(INTERNAL_FLAG))
+        self.assertTrue(messages[1].get(INTERNAL_FLAG))
+        self.assertTrue(messages[2].get(INTERNAL_FLAG))
+        self.assertTrue(messages[3].get(INTERNAL_FLAG))
+        self.assertFalse(messages[4].get(INTERNAL_FLAG))
 
 
 if __name__ == "__main__":

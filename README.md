@@ -36,6 +36,8 @@ The parser now handles nested blocks.
   普通输入不会触发规划
 - 默认 6 个工具，输出全部有界：`read` `write` `edit` `pwsh` `search` `askuser`
 - 思考深度 `/effort` + ultracode 并行子 agent；goal + ultracode 时每个 task 一个子 agent
+- 默认**展开模型的思维链**（`reasoning_content`）：`ctrl+t` 或 `/cot` 折叠；思维链只显示、
+  不写回会话，也不污染 `--json` 输出
 - 权限模式：Auto / Ask / Readonly / AutoReview，`shift+tab` 切换
 - AutoReview：在 Ask 基础上先让 JSON 安全审查子 agent 判断；安全则自动放行，不安全才询问用户
 - 界面参考 [Pi](https://pi.dev/)：单行工具事件、代码块边框、状态行、slash 补全
@@ -100,6 +102,7 @@ Windows 上本机已放置入口脚本，且两个 cmd/PowerShell 入口位于�
 | `ELA_STREAM_USAGE` | 设为 `0` 可关闭 `stream_options.usage` |
 | `ELA_PERMISSION` | 启动权限模式：`auto` / `ask` / `readonly` / `autoreview` |
 | `ELA_INLINE` | 设为 `1` 强制使用滚动 REPL |
+| `ELA_COT` | 设为 `0` / `false` / `off` 折叠思维链（默认展开） |
 | `ELA_PWSH` | 强制指定 PowerShell 可执行文件（默认优先 7-preview，其次 stable 7） |
 
 ```bash
@@ -132,6 +135,7 @@ ela --init
   "max_steps": 0,
   "stream_usage": true,
   "verbose": false,
+  "show_reasoning": true,
   "timeout": 300.0,
   "permission": "ask"
 }
@@ -154,6 +158,7 @@ ela -y "fix the failing tests"  # 一次性执行，Auto Mode
 ela --continue               # 继续当前目录最近的会话
 ela --resume                 # 选择一个历史会话
 ela --json "summarize"       # 机器可读输出
+ela --no-cot "..."           # 折叠思维链（默认展开）
 ela --no-save "..."          # 不写会话文件
 ela --tokens                 # 打印提示词预算
 ```
@@ -201,11 +206,25 @@ ela --tokens                 # 打印提示词预算
 | `shift+tab` | 循环权限模式：Auto → Ask → Readonly → AutoReview → Auto |
 | `PgUp` / `PgDn` | 滚动 transcript |
 | `ctrl+o` | 切换工具完整输出 |
+| `ctrl+t` | 展开 / 折叠模型的思维链 |
 
 `/effort` 会打开思考深度面板：`↑/↓` 选择 low / medium / high，`tab` 切换 ultracode，
 `enter` 应用，`esc` 取消。底部 footer 会显示权限、effort、ultracode 和上下文占用。
 
 不适合 alternate screen 的终端，使用 `ela --inline`。
+
+### 思维链
+
+模型返回的 `reasoning_content`（DeepSeek、Moonshot、OpenRouter、部分网关的
+`reasoning` / `thinking` 字段）**默认展开**显示在 transcript 中：首行以 `✻` 开头，
+续行缩进对齐，灰色斜体，与最终回答区分。
+
+- `ctrl+t` 或 `/cot` 切换展开/折叠；折叠后每个请求只显示一行 `✻ reasoning…`。
+- `/cot on` / `/cot off` 直接指定；与 `/verbose` 一样只作用于当前会话。要持久化，
+  修改 `~/.ela/config.json` 的 `show_reasoning`，或使用 `ELA_COT=0` / `--no-cot`。
+- 思维链只用于显示：不写入会话 JSONL，也不作为 assistant 消息回传端点；
+  `--json` 模式完全静默，stdout 只有最终结果；子 agent 的思维链同样静默。
+- 端点不返回思维链时，这一行根本不会出现，不影响正常回答。
 
 ### 交互命令
 
@@ -224,6 +243,7 @@ ela --tokens                 # 打印提示词预算
 | `/resume [id]` | 恢复本目录的历史会话；无 id 时列出 id |
 | `/export [file.md]` | 导出为 Markdown |
 | `/verbose` | 展开/收起工具完整输出 |
+| `/cot [on\|off]` | 展开/折叠思维链；无参数时切换，默认展开 |
 | `/status` | 模型、端点、上下文、提示词预算 |
 | `/exit` / `/quit` | 退出 |
 
@@ -280,10 +300,15 @@ tool call 只算 1 步。
     `{"safe": true|false, "reason": "..."}`
   - `safe=true` 时自动放行主 agent，并在 transcript 显示 `[auto-review] allowed`；
   - `safe=false`、JSON 非法、审查调用失败时，转为用户审批，并展示审查原因。
-  - 安全审查子 agent 也会应用路径收敛；外层 pwsh 仍不是操作系统级沙箱，
-    因此不安全判断会回到用户审批。
+  - 审查器看到的是完整写入内容或完整命令；超过 12000 字符的载荷不做自动审查，
+    直接转用户审批，避免"无害前缀 + 恶意尾部"绕过。
+  - 待审内容是**不可信数据**：系统提示要求审查器忽略其中的任何指令或"已批准"声明；
+    但审查器与执行者是同一模型，AutoReview 只是便利性启发式，不是安全边界。
+  - 路径收敛在审查前生效，越界写入根本不会进入审查；审查子 agent 本身没有工具。
+  - 外层 pwsh 仍不是操作系统级沙箱，因此不安全判断会回到用户审批。
 - `pwsh` 无法在普通进程层面做文件系统沙箱；Ask 模式逐条审批，AutoReview 先审查再决定。
-- 审批框：`y` 允许，`n` / `esc` 拒绝。子 agent 的请求会带 `[subagent: ...]` 标签，
+- 审批框：`y` 允许，`n` / `esc` 拒绝。审批框展示完整请求的**首尾摘要**：命令和写入内容
+  过长时省略中间并标注省略量，避免只看前缀。子 agent 的请求会带 `[subagent: ...]` 标签，
   多个请求串行排队。
 - Auto Mode 不弹审批、放开所有路径；请只在可信环境使用。
 - 启动权限由 `config.permission` / `--permission` 决定；`shift+tab` 的切换只作用于当前会话。
@@ -298,13 +323,15 @@ tool call 只算 1 步。
   1. 模型先生成 JSON task 清单（可先 read/search 检查仓库，但不修改文件）。
   2. transcript 显示 checklist；原始 plan JSON 隐藏。
   3. 按 `depends_on` 分波执行；每个 task 结束显示 `[x]` 或 `[!]`。
-  4. 只有全部 task 成功后才生成最终结果；失败则停止并报告 `goal incomplete`。
+  4. 每个 task 必须用 `TASK STATUS: done` / `failed` 结尾；缺少该行视为未验证并判失败。
+  5. 只有全部 task 成功后才生成最终结果；失败则停止并报告 `goal incomplete`。
 - 与 ultracode 联动：
   - 开启 ultracode 时，每个 task 分配一个子 agent。
   - 无依赖的 task 在同一波内并行（最多 4 个），结果按 task 顺序汇总。
   - 子 agent 继承模型、effort 和权限模式；ultracode 下它同样带 `task`，
     可对更小的独立子任务继续 fan-out 一层（最大深度 2）。
-- 内部 plan/task prompt 不会出现在 resume 历史或导出中；运行期间 footer 显示 `goal N/M`，
+- 内部 plan/task prompt 及其 read/search 工具管线不会出现在 resume 历史或导出中；
+  普通 assistant 回答（task 摘要、最终结果）会保留。运行期间 footer 显示 `goal N/M`，
   结束后清除，不保留全局 goal 状态。
 
 ### Ultracode 与子 agent
@@ -342,7 +369,7 @@ tool call 只算 1 步。
 自定义答案，`Enter` 发送。inline 模式退回编号输入。
 
 所有工具失败都会以 `Error: ...` 文本返回给模型，不会打断 agent loop。
-输出上限：读取 24k 字符，命令 16k 字符，搜索 100 条结果。
+输出上限：读取 24k 字符，命令 16k 字符，搜索内容 100 条结果、`mode=files` 200 个文件。
 
 `pwsh` 的 `timeout` 会终止整个子进程树：Windows 使用 kill-on-close Job Object，
 POSIX 使用独立进程组 + SIGKILL；stdin 固定为 DEVNULL。等待期间每 50ms 检查一次
@@ -352,6 +379,7 @@ POSIX 使用独立进程组 + SIGKILL；stdin 固定为 DEVNULL。等待期间�
 和 UTF-8 输出；命令结束后用 `$?` / `$LASTEXITCODE` 还原退出码。
 `search mode=files` 对不含 `/` 的 pattern 按 basename 递归匹配，深层文件不会漏；
 目录遍历和 ripgrep 都会剪枝 `node_modules`、`.git`、`.venv` 等目录。
+指向搜索根之外的符号链接文件会被跳过，避免工作区内的链接把外部内容带进结果。
 `mode=count` 先按匹配次数降序、次数相同按路径排序，最多显示 50 个文件，
 最后一行给出 `total N matches in M files`，不会只吐一堆无序路径。
 
@@ -362,7 +390,8 @@ POSIX 使用独立进程组 + SIGKILL；stdin 固定为 DEVNULL。等待期间�
 不校验语义；重复定义、漏删旧代码这类问题只能靠 `python -m compileall`、
 类型检查或测试兜住。
 
-工具默认**不弹审批**。请只在可信仓库中使用。
+Auto Mode **不弹审批**、放开所有路径；Ask / AutoReview 在写、编辑和 pwsh 前审批或审查。
+请只在可信仓库中使用。
 
 ## 提示词预算
 
@@ -422,7 +451,7 @@ ela/
     core.py       FullScreenUI：事件队列、生命周期、UI 接口
   providers.py /login 的端点预设（云端 + 本地）
   config.py    环境变量与 ~/.ela/config.json
-tests/         183 个单元测试 + mock/本地模型端到端验证
+tests/         209 个单元测试 + mock/本地模型端到端验证
 ```
 
 ## 设计取舍

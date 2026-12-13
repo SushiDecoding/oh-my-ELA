@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -103,15 +104,27 @@ class Session:
             "created": _read_created(self.path),
             "updated": _now(),
         }
-        temp = self.path.with_suffix(".tmp")
-        with open(temp, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(meta, ensure_ascii=False) + "\n")
-            for message in kept:
-                handle.write(
-                    json.dumps({"type": "message", "message": message}, ensure_ascii=False)
-                    + "\n"
-                )
-        os.replace(temp, self.path)
+        fd, temp = tempfile.mkstemp(
+            dir=str(self.path.parent), prefix=".session-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(json.dumps(meta, ensure_ascii=False) + "\n")
+                for message in kept:
+                    handle.write(
+                        json.dumps(
+                            {"type": "message", "message": message},
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+            os.replace(temp, self.path)
+        except BaseException:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+            raise
 
     def load(self) -> list[dict[str, Any]]:
         return _read_messages(self.path)

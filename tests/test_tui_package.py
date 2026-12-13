@@ -65,6 +65,18 @@ class MixinCompositionTests(unittest.TestCase):
         self.assertTrue(ui.supports_model_picker)
         self.assertFalse(ui.supports_modal_ask)
 
+    def test_reasoning_is_expanded_by_default(self):
+        self.assertTrue(make_ui().show_reasoning)
+        collapsed = ela.tui.FullScreenUI(
+            Path.cwd(),
+            "test-model",
+            messages=[],
+            show_reasoning=False,
+            input=DummyInput(),
+            output=DummyOutput(),
+        )
+        self.assertFalse(collapsed.show_reasoning)
+
     def test_methods_resolve_across_modules(self):
         ui = make_ui()
         # one method per mixin, exercised through the assembled class
@@ -125,6 +137,62 @@ class TranscriptSplitTests(unittest.TestCase):
         model = transcript.TranscriptModel()
         self.assertEqual(model.feed("hi\n"), "hi\n")
         self.assertEqual(len(model.lines), 2)
+
+    def test_reasoning_lines_have_gutter_and_indent(self):
+        model = transcript.TranscriptModel()
+        model.feed_reasoning("a\nb")
+        self.assertEqual(model.kinds[0], "reasoning")
+        self.assertEqual(model.kinds[1], "reasoning")
+        self.assertEqual(model.lines[0][0], ("class:reasoning.marker", "  ✻ "))
+        self.assertEqual(model.lines[0][1], ("class:reasoning", "a"))
+        self.assertEqual(model.lines[1][0], ("class:reasoning.marker", "    "))
+
+    def test_reasoning_buffer_text_includes_the_gutter(self):
+        model = transcript.TranscriptModel()
+        self.assertEqual(model.feed_reasoning("a\nb"), "  ✻ a\n    b")
+
+    def test_prose_after_reasoning_starts_a_new_line(self):
+        model = transcript.TranscriptModel()
+        model.feed_reasoning("thought")
+        self.assertEqual(model.feed("answer"), "\nanswer")
+        self.assertEqual(model.kinds[-2], "reasoning")
+        self.assertFalse(model.reasoning_active)
+
+    def test_history_skips_flagged_internal_messages(self):
+        ui = make_ui()
+        ui._render_history_direct(
+            [
+                {"role": "user", "content": "question"},
+                {
+                    "role": "user",
+                    "content": "[ela-internal]\nGoal",
+                    "_ela_internal": True,
+                },
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "1",
+                            "type": "function",
+                            "function": {"name": "read", "arguments": "{}"},
+                        }
+                    ],
+                    "_ela_internal": True,
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "1",
+                    "content": "hidden payload",
+                    "_ela_internal": True,
+                },
+                {"role": "assistant", "content": "answer"},
+            ]
+        )
+        text = ui.transcript_buffer.text
+        self.assertNotIn("hidden payload", text)
+        self.assertNotIn("● read", text)
+        self.assertIn("answer", text)
 
 
 class StyleTableTests(unittest.TestCase):

@@ -6,6 +6,8 @@ import threading
 
 from prompt_toolkit.key_binding import KeyBindings
 
+from ..ui import approval_preview
+
 class PermissionRequest:
     def __init__(self, tool: str, summary: str, detail: str):
         self.tool = tool
@@ -124,8 +126,8 @@ class EffortPermissionMixin:
             ("class:modal.text", f"  tool: {request.tool}\n"),
             ("class:modal.text", f"  {request.summary}\n"),
         ]
-        for line in request.detail.splitlines()[:6]:
-            lines.append(("class:modal.detail", "    " + line[:160] + "\n"))
+        for line in approval_preview(request.detail, max_chars=1600, max_lines=8):
+            lines.append(("class:modal.detail", "    " + line + "\n"))
         lines.append(("class:modal.hint", "\n  [y] allow    [n] deny\n"))
         return lines
 

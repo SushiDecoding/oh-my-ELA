@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ELA_HOME = Path(os.environ.get("ELA_HOME", Path.home() / ".ela")).expanduser()
 CONFIG_PATH = ELA_HOME / "config.json"
@@ -29,6 +32,7 @@ class Config:
     max_steps: int = 0  # 0 = no limit
     stream_usage: bool = True
     verbose: bool = False
+    show_reasoning: bool = True  # stream the model's chain of thought
     timeout: float = 300.0
     permission: str = "ask"
     max_retries: int = 3
@@ -40,13 +44,13 @@ class Config:
         from .retry import RetryPolicy
 
         return RetryPolicy(
-            max_attempts=max(1, _as_int(self.max_retries, 3)),
+            max_attempts=max(1, as_int(self.max_retries, 3)),
             base_delay=max(0.0, _as_float(self.retry_base_delay, 1.0)),
             max_delay=max(0.0, _as_float(self.retry_max_delay, 20.0)),
         )
 
 
-def _as_int(value: object, default: int) -> int:
+def as_int(value: object, default: int) -> int:
     try:
         return int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -68,7 +72,7 @@ def ensure_home() -> None:
 _STRING_FIELDS = {"model", "base_url", "api_key", "permission"}
 _INT_FIELDS = {"context_window", "max_steps", "max_retries", "max_tokens"}
 _FLOAT_FIELDS = {"temperature", "timeout", "retry_base_delay", "retry_max_delay"}
-_BOOL_FIELDS = {"stream_usage", "verbose"}
+_BOOL_FIELDS = {"stream_usage", "verbose", "show_reasoning"}
 
 
 def _coerce_config_value(
@@ -130,12 +134,20 @@ def load_config() -> Config:
 def save_config(config: Config) -> None:
     ensure_home()
     data = {key: value for key, value in asdict(config).items() if value is not None}
-    temp = CONFIG_PATH.with_suffix(".tmp")
-    temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    if os.name != "nt":
-        # The file holds a plaintext API key; keep it owner-only.
-        os.chmod(temp, 0o600)
-    os.replace(temp, CONFIG_PATH)
+    fd, temp = tempfile.mkstemp(dir=str(ELA_HOME), prefix=".config-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(data, indent=2) + "\n")
+        if os.name != "nt":
+            # The file holds a plaintext API key; keep it owner-only.
+            os.chmod(temp, 0o600)
+        os.replace(temp, CONFIG_PATH)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
 def apply_environment(config: Config) -> Config:
@@ -151,10 +163,13 @@ def apply_environment(config: Config) -> Config:
         config.api_key = api_key
     if os.environ.get("ELA_STREAM_USAGE", "").lower() in {"0", "false", "no"}:
         config.stream_usage = False
+    cot = os.environ.get("ELA_COT", "").strip().lower()
+    if cot:
+        config.show_reasoning = cot not in {"0", "false", "no", "off"}
     permission = os.environ.get("ELA_PERMISSION")
     if permission:
         config.permission = permission
-    retries = _as_int(os.environ.get("ELA_MAX_RETRIES"), 0)
+    retries = as_int(os.environ.get("ELA_MAX_RETRIES"), 0)
     if retries > 0:
         config.max_retries = retries
     base_delay = _as_float(os.environ.get("ELA_RETRY_BASE_DELAY"), -1.0)
@@ -167,10 +182,27 @@ def apply_environment(config: Config) -> Config:
 
 
 def _is_local(base_url: str | None) -> bool:
+    """True only for loopback hosts; substring matching would accept
+    https://notlocalhost.example.com as local."""
     if not base_url:
         return False
-    lowered = base_url.lower()
-    return "localhost" in lowered or "127.0.0.1" in lowered or "0.0.0.0" in lowered
+    value = base_url.strip()
+    if "://" not in value:
+        value = "//" + value
+    try:
+        host = urlsplit(value).hostname
+    except ValueError:
+        return False
+    if not host:
+        return False
+    host = host.lower()
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
 
 
 def has_credentials(config: Config) -> bool:
