@@ -518,5 +518,60 @@ class InternalMessageTests(unittest.TestCase):
         self.assertIn("$LASTEXITCODE", detail)
 
 
+class MinimalPresetTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def make_agent(self, context_window: int = 128_000):
+        return Agent(
+            Config(model="m", preset="smp", context_window=context_window),
+            self.cwd,
+            NullUI(),
+            NullSession(self.cwd),
+            client=object(),
+            permissions=PermissionManager(self.cwd, PermissionMode.FULL),
+        )
+
+    def test_only_pwsh_tool_is_exposed(self):
+        agent = self.make_agent()
+        names = {tool["function"]["name"] for tool in agent.tools}
+        self.assertEqual(names, {"pwsh"})
+
+    def test_prompt_hands_context_to_the_model(self):
+        agent = self.make_agent()
+        self.assertIn("manage your own context", agent.system_prompt)
+        self.assertNotIn("Read/search before editing", agent.system_prompt)
+
+    def test_runtime_meter_is_appended(self):
+        agent = self.make_agent()
+        agent.messages.append({"role": "user", "content": "hi"})
+        agent._sync_system_prompt()
+        self.assertIn("Runtime:", agent.messages[0]["content"])
+        self.assertIn("context", agent.messages[0]["content"])
+
+    def test_context_is_not_trimmed(self):
+        agent = self.make_agent(context_window=1_000)
+        agent.messages = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "x" * 20_000},
+            {"role": "assistant", "content": "y" * 20_000},
+            {"role": "user", "content": "z" * 20_000},
+        ]
+        before = len(agent.messages)
+        agent._prepare_context()
+        self.assertEqual(len(agent.messages), before)
+
+    def test_ultracode_is_forced_off(self):
+        agent = self.make_agent()
+        agent.set_ultracode(True)
+        self.assertFalse(agent.ultracode)
+        names = {tool["function"]["name"] for tool in agent.tools}
+        self.assertEqual(names, {"pwsh"})
+
+
 if __name__ == "__main__":
     unittest.main()

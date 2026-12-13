@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import io
+import os
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ela.cli import handle_command, inline_login, restore_session_model
+from ela.cli import (
+    build_parser,
+    handle_command,
+    inline_login,
+    restore_session_model,
+    select_permission,
+    select_preset,
+)
 from ela.config import Config, has_credentials
 
 
@@ -150,6 +160,84 @@ class MaxStepCommandTests(unittest.TestCase):
         self.run_command("/maxstep -2")
         self.assertEqual(self.config.max_steps, 0)
         self.assertIn("positive", self.ui.messages[-1])
+
+
+class PresetTests(unittest.TestCase):
+    def test_flags_parse(self):
+        parser = build_parser()
+        self.assertEqual(parser.parse_args(["-std"]).preset, "std")
+        self.assertEqual(parser.parse_args(["-smp"]).preset, "smp")
+        self.assertIsNone(parser.parse_args([]).preset)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            parser.parse_args(["-std", "-smp"])
+
+    def test_explicit_preset_is_persisted(self):
+        config = Config(model="from-env", api_key="secret")
+        args = SimpleNamespace(preset="smp")
+        raw = Config(model="from-disk")
+        with mock.patch("ela.cli.load_config", return_value=raw), mock.patch(
+            "ela.cli.save_config"
+        ) as save:
+            self.assertEqual(select_preset(args, config), "smp")
+        self.assertEqual(config.preset, "smp")
+        save.assert_called_once()
+        saved = save.call_args.args[0]
+        self.assertEqual(saved.preset, "smp")
+        self.assertEqual(saved.model, "from-disk")
+        self.assertIsNone(saved.api_key)
+
+    def test_last_preset_is_reused(self):
+        config = Config(preset="smp")
+        args = SimpleNamespace(preset=None)
+        with mock.patch("ela.cli.load_config") as load, mock.patch(
+            "ela.cli.save_config"
+        ) as save:
+            self.assertEqual(select_preset(args, config), "smp")
+        load.assert_not_called()
+        save.assert_not_called()
+
+    def test_invalid_preset_falls_back_to_std(self):
+        config = Config(preset="weird")
+        args = SimpleNamespace(preset=None)
+        self.assertEqual(select_preset(args, config), "std")
+
+    def test_permission_precedence(self):
+        config = Config(permission="ask")
+        args = SimpleNamespace(permission="readonly", yes=False)
+        self.assertEqual(select_permission(args, "smp", config), "readonly")
+        args = SimpleNamespace(permission=None, yes=True)
+        self.assertEqual(select_permission(args, "std", config), "full")
+        args = SimpleNamespace(permission=None, yes=False)
+        with mock.patch.dict(os.environ, {"ELA_PERMISSION": ""}):
+            self.assertEqual(select_permission(args, "smp", config), "full")
+            self.assertEqual(select_permission(args, "std", config), "ask")
+
+    def test_env_permission_overrides_minimal_default(self):
+        config = Config(permission="auto")
+        args = SimpleNamespace(permission=None, yes=False)
+        with mock.patch.dict(os.environ, {"ELA_PERMISSION": "ask"}):
+            self.assertEqual(
+                select_permission(args, "smp", config), config.permission
+            )
+
+
+class MinimalCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.ui = FakeUI()
+        self.agent = FakeAgent()
+        self.agent.preset = "smp"
+        self.config = Config()
+
+    def run_command(self, line: str) -> None:
+        handle_command(line, self.agent, self.ui, self.config, Path.cwd())
+
+    def test_goal_is_disabled(self):
+        self.run_command("/goal do the thing")
+        self.assertIn("unavailable", " ".join(self.ui.messages))
+
+    def test_ultracode_is_disabled(self):
+        self.run_command("/effort ultracode on")
+        self.assertIn("unavailable", " ".join(self.ui.messages))
 
 
 class InlineLoginTests(unittest.TestCase):

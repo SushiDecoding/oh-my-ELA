@@ -24,6 +24,7 @@ from .config import (
     has_credentials,
     init_config,
     load_config,
+    normalize_preset,
     save_config,
 )
 from .permissions import PermissionManager, PermissionMode, parse_mode
@@ -44,7 +45,9 @@ from .ui import COMMANDS, PlainUI, TerminalUI, UI, enable_ansi, sanitize
 
 HELP_EPILOG = """\
 examples:
-  ela                              full-screen interactive TUI
+  ela                              full-screen interactive TUI (last preset)
+  ela -std                         standard preset
+  ela -smp                         minimal preset (pwsh only, model-managed context)
   ela --inline                     scrolling REPL
   ela "fix the failing tests"      one-shot
   ela -y "fix the failing tests"   one-shot with Auto Mode
@@ -81,6 +84,21 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("prompt", nargs="*", help="one-shot prompt; omit for interactive")
+    preset = parser.add_mutually_exclusive_group()
+    preset.add_argument(
+        "-std",
+        dest="preset",
+        action="store_const",
+        const="std",
+        help="use the standard preset and remember it",
+    )
+    preset.add_argument(
+        "-smp",
+        dest="preset",
+        action="store_const",
+        const="smp",
+        help="minimal preset: 200-word prompt, pwsh only, model-managed context",
+    )
     parser.add_argument("-m", "--model", help="model id (overrides env/config)")
     parser.add_argument("--base-url", help="OpenAI-compatible API base URL")
     parser.add_argument("-c", "--continue", dest="continue_", action="store_true",
@@ -126,12 +144,21 @@ def print_budget(cwd: Path) -> int:
         ("max total", data["max"]),
         ("max budget", data["max_budget"]),
         ("max headroom", data["max_left"]),
+        ("smp system", data["smp_system"]),
+        ("smp tools", data["smp_tools"]),
+        ("smp total", data["smp"]),
+        ("smp budget", data["smp_budget"]),
+        ("smp headroom", data["smp_left"]),
     ]
     for label, value in rows:
         print(f"  {label:<15} {value:>5}")
-    if data["base_left"] >= 0 and data["max_left"] >= 0:
+    if (
+        data["base_left"] >= 0
+        and data["max_left"] >= 0
+        and data["smp_left"] >= 0
+    ):
         return 0
-    for name in ("base", "max"):
+    for name in ("base", "max", "smp"):
         if data[f"{name}_left"] < 0:
             print(f"  {name} over budget by {-data[f'{name}_left']} tokens")
     return 1
@@ -161,6 +188,36 @@ def report_config_error(args: argparse.Namespace, config: Config, exc: Exception
 
 
 MODEL_DISCOVERY_TIMEOUT = 20.0
+
+
+def select_preset(args, config: Config) -> str:
+    """Resolve std/smp, persist an explicit choice, and return the preset.
+
+    Only the on-disk config is rewritten: persisting the live config would
+    copy env-provided keys and models into config.json.
+    """
+    explicit = getattr(args, "preset", None)
+    preset = normalize_preset(explicit or config.preset)
+    config.preset = preset
+    if explicit:
+        try:
+            raw = load_config()
+            raw.preset = preset
+            save_config(raw)
+        except OSError as exc:
+            print(f"ela: could not save preset: {exc}", file=sys.stderr)
+    return preset
+
+
+def select_permission(args, preset: str, config: Config) -> str:
+    """Explicit flags win; the minimal preset defaults to full access."""
+    if getattr(args, "permission", None):
+        return args.permission
+    if getattr(args, "yes", False):
+        return "full"
+    if preset == "smp" and not os.environ.get("ELA_PERMISSION"):
+        return "full"
+    return config.permission
 
 
 def make_login_callback(agent: Agent, ui: UI, config: Config):
@@ -399,7 +456,7 @@ def _cmd_effort(arg, agent, ui, config, cwd) -> bool:
             agent.set_ultracode(ultracode)
             ui.info(
                 f"effort → {level}"
-                + (" · ultracode" if ultracode else "")
+                + (" · ultracode" if agent.ultracode else "")
             )
 
         ui.open_effort(agent.effort, agent.ultracode, apply_effort)
@@ -418,6 +475,9 @@ def _cmd_effort(arg, agent, ui, config, cwd) -> bool:
         ui.info(f"effort → {bits[0]}")
         return True
     if bits[0] in ("ultracode", "ultra"):
+        if getattr(agent, "preset", "std") == "smp":
+            ui.warn("ultracode is unavailable in the minimal preset")
+            return True
         value = bits[1].lower() if len(bits) > 1 else "on"
         enabled = value in ("on", "1", "true", "yes")
         agent.set_ultracode(enabled)
@@ -454,6 +514,9 @@ def _cmd_maxstep(arg, agent, ui, config, cwd) -> bool:
 
 
 def _cmd_goal(arg, agent, ui, config, cwd) -> bool:
+    if getattr(agent, "preset", "std") == "smp":
+        ui.warn("goal is unavailable in the minimal preset")
+        return True
     if not arg:
         ui.info("usage: /goal <task> — plan and execute this goal once")
         return True
@@ -571,6 +634,11 @@ def _cmd_status(arg, agent, ui, config, cwd) -> bool:
     ui.info(f"model     {config.model}")
     ui.info(f"endpoint  {config.base_url or 'https://api.openai.com/v1 (default)'}")
     ui.info(f"api key   {'set' if config.api_key else 'missing'}")
+    preset = getattr(agent, "preset", "std")
+    ui.info(
+        f"preset    {preset} "
+        f"({'minimal · pwsh only' if preset == 'smp' else 'standard'})"
+    )
     ui.info(f"permission {agent.permissions.label}")
     ui.info(
         f"effort    {agent.effort} · ultracode "
@@ -741,6 +809,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--json requires an explicit session ID with --resume")
 
     config = apply_environment(load_config())
+    preset = select_preset(args, config)
     if args.model:
         config.model = args.model
     if args.base_url:
@@ -749,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
         config.verbose = True
     if args.no_cot:
         config.show_reasoning = False
-    permission_value = args.permission or ("full" if args.yes else config.permission)
+    permission_value = select_permission(args, preset, config)
     permission_mode = parse_mode(permission_value) or PermissionMode.ASK
     permissions = PermissionManager(cwd, permission_mode)
     logged_in = has_credentials(config)
@@ -860,6 +929,7 @@ def main(argv: list[str] | None = None) -> int:
             session,
             messages=messages,
             permissions=permissions,
+            preset=preset,
         )
     except ConfigError as exc:
         report_config_error(args, config, exc)
@@ -871,6 +941,14 @@ def main(argv: list[str] | None = None) -> int:
 
     ui.set_permission(permissions.label)
     ui.set_effort(agent.effort, agent.ultracode)
+    ui.set_preset(preset)
+    if (
+        preset == "smp"
+        and permission_mode == PermissionMode.FULL
+        and not (args.permission or args.yes or os.environ.get("ELA_PERMISSION"))
+        and not args.json
+    ):
+        ui.warn("minimal preset · Auto Mode (full access)")
     if isinstance(ui, TerminalUI):
         def cycle_permission() -> None:
             permissions.cycle()

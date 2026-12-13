@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .config import Config, as_int
+from .config import Config, as_int, normalize_preset
 from .permissions import PermissionManager, PermissionMode, parse_mode
 from .prompt import (
     build_subagent_prompt,
@@ -125,6 +125,7 @@ class Agent:
         ultracode: bool = False,
         external_cancel: threading.Event | None = None,
         subagent_depth: int = 0,
+        preset: str | None = None,
     ):
         self.config = config
         self.cwd = cwd
@@ -134,17 +135,19 @@ class Agent:
         self.permissions = permissions or PermissionManager(
             cwd, parse_mode(config.permission) or PermissionMode.ASK
         )
+        self.preset = normalize_preset(preset or config.preset)
         self.effort = effort if effort in ("low", "medium", "high") else "medium"
-        self.ultracode = bool(ultracode)
+        self.ultracode = bool(ultracode) and self.preset != "smp"
         self.external_cancel = external_cancel
         self.subagent_depth = int(subagent_depth)
         self._cancel = threading.Event()
+        self._step = 0
         self._supports_reasoning_effort = True
         self._custom_system_prompt = system_prompt
         self.tools = (
             list(tools)
             if tools is not None
-            else get_tools(self.ultracode, self.permissions.mode.value)
+            else get_tools(self.ultracode, self.permissions.mode.value, self.preset)
         )
         self.system_prompt = system_prompt or self._build_system_prompt()
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
@@ -176,6 +179,7 @@ class Agent:
             effort=self.effort,
             ultracode=self.ultracode,
             permission=self.permissions.mode.value,
+            preset=self.preset,
         )
 
     def _count_tool_tokens(self) -> int:
@@ -185,7 +189,11 @@ class Agent:
         if self._custom_system_prompt is not None:
             return
         prompt = self._build_system_prompt()
-        tools = get_tools(self.ultracode, self.permissions.mode.value)
+        if self.preset == "smp" and self.messages:
+            prompt += self._runtime_note()
+        tools = get_tools(
+            self.ultracode, self.permissions.mode.value, self.preset
+        )
         if prompt == self.system_prompt and tools == self.tools:
             return
         self.system_prompt = prompt
@@ -193,6 +201,15 @@ class Agent:
         self._tool_tokens = self._count_tool_tokens()
         if self.messages and self.messages[0].get("role") == "system":
             self.messages[0]["content"] = prompt
+
+    def _runtime_note(self) -> str:
+        """Minimal preset: give the model the meter it needs to manage context."""
+        window = max(1, as_int(self.config.context_window, 128_000))
+        return (
+            f"\n\nRuntime: turn {self._step} · context {self.context_percent}% "
+            f"({format_int(self.context_tokens)}/{format_int(window)} tokens) · "
+            f"total {format_int(self.total_usage.total)} tokens."
+        )
 
     def load_messages(self, messages: list[dict[str, Any]]) -> None:
         if messages and messages[0].get("role") == "system":
@@ -208,6 +225,7 @@ class Agent:
         self.messages = [{"role": "system", "content": self.system_prompt}]
         self.total_usage = Usage()
         self._trim_notified = False
+        self._step = 0
         self.ui.set_context(0, 0)
 
     def adopt_session(self, session: Session, messages: list[dict[str, Any]]) -> None:
@@ -237,7 +255,8 @@ class Agent:
         self._sync_system_prompt()
 
     def set_ultracode(self, enabled: bool) -> None:
-        self.ultracode = bool(enabled)
+        # The minimal preset never exposes the task tool.
+        self.ultracode = bool(enabled) and self.preset != "smp"
         self.ui.set_effort(self.effort, self.ultracode)
         self._sync_system_prompt()
 
@@ -301,6 +320,7 @@ class Agent:
             step_iter = iter(range(1, limit + 1)) if limit else itertools.count(1)
             for step in step_iter:
                 steps = step
+                self._step = step
                 if self._cancelled():
                     raise KeyboardInterrupt
                 self._sync_system_prompt()
@@ -504,6 +524,9 @@ class Agent:
             return
 
     def _prepare_context(self) -> None:
+        if self.preset == "smp":
+            # The minimal preset lets the model manage its own context.
+            return
         window = max(1, as_int(self.config.context_window, 128_000))
         budget = max(2000, int(window * 0.78) - self._tool_tokens)
         trimmed, dropped = trim_messages(self.messages, budget)
@@ -906,7 +929,7 @@ class Agent:
         child_tools = [
             tool
             for tool in get_tools(
-                child_ultracode, self.permissions.mode.value
+                child_ultracode, self.permissions.mode.value, self.preset
             )
             if tool["function"]["name"] != "askuser"
         ]
@@ -929,6 +952,7 @@ class Agent:
             ultracode=child_ultracode,
             external_cancel=cancel,
             subagent_depth=child_depth,
+            preset=self.preset,
         )
 
 

@@ -16,6 +16,13 @@ CONFIG_PATH = ELA_HOME / "config.json"
 SESSIONS_DIR = ELA_HOME / "sessions"
 HISTORY_PATH = ELA_HOME / "history"
 
+PRESETS = ("std", "smp")
+
+
+def normalize_preset(value: object) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in PRESETS else "std"
+
 
 class ConfigError(Exception):
     pass
@@ -26,6 +33,7 @@ class Config:
     model: str = "gpt-4.1-mini"
     base_url: str | None = None
     api_key: str | None = None
+    preset: str = "std"  # "std" | "smp"
     temperature: float | None = None
     max_tokens: int | None = None
     context_window: int = 128_000
@@ -69,7 +77,7 @@ def ensure_home() -> None:
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-_STRING_FIELDS = {"model", "base_url", "api_key", "permission"}
+_STRING_FIELDS = {"model", "base_url", "api_key", "permission", "preset"}
 _INT_FIELDS = {"context_window", "max_steps", "max_retries", "max_tokens"}
 _FLOAT_FIELDS = {"temperature", "timeout", "retry_base_delay", "retry_max_delay"}
 _BOOL_FIELDS = {"stream_usage", "verbose", "show_reasoning"}
@@ -128,6 +136,7 @@ def load_config() -> Config:
             )
             continue
         setattr(config, key, coerced)
+    config.preset = normalize_preset(config.preset)
     return config
 
 
@@ -169,6 +178,9 @@ def apply_environment(config: Config) -> Config:
     permission = os.environ.get("ELA_PERMISSION")
     if permission:
         config.permission = permission
+    preset = os.environ.get("ELA_PRESET")
+    if preset:
+        config.preset = normalize_preset(preset)
     retries = as_int(os.environ.get("ELA_MAX_RETRIES"), 0)
     if retries > 0:
         config.max_retries = retries

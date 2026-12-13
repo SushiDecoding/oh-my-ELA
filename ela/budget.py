@@ -21,22 +21,36 @@ from .tokens import count_tokens
 
 BASE_BUDGET = 1200
 MAX_BUDGET = 1500
+MINIMAL_BUDGET = 500
 
 
 def _measure(
-    cwd: Path, effort: str, ultracode: bool, permission: str
+    cwd: Path,
+    effort: str,
+    ultracode: bool,
+    permission: str,
+    preset: str = "std",
 ) -> tuple[int, int]:
     system = build_system_prompt(
-        cwd, context="", effort=effort, ultracode=ultracode, permission=permission
+        cwd,
+        context="",
+        effort=effort,
+        ultracode=ultracode,
+        permission=permission,
+        preset=preset,
     )
-    return count_tokens(system), count_tokens(tool_specs_json(ultracode))
+    return count_tokens(system), count_tokens(
+        tool_specs_json(ultracode, None, preset)
+    )
 
 
 def breakdown(cwd: Path) -> dict[str, int]:
     base_system, base_tools = _measure(cwd, "medium", False, "ask")
     max_system, max_tools = _measure(cwd, "high", True, "autoreview")
+    smp_system, smp_tools = _measure(cwd, "medium", False, "full", "smp")
     base = base_system + base_tools
     maximum = max_system + max_tools
+    minimal = smp_system + smp_tools
     return {
         "base_system": base_system,
         "base_tools": base_tools,
@@ -48,4 +62,9 @@ def breakdown(cwd: Path) -> dict[str, int]:
         "max": maximum,
         "max_budget": MAX_BUDGET,
         "max_left": MAX_BUDGET - maximum,
+        "smp_system": smp_system,
+        "smp_tools": smp_tools,
+        "smp": minimal,
+        "smp_budget": MINIMAL_BUDGET,
+        "smp_left": MINIMAL_BUDGET - minimal,
     }

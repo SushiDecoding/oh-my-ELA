@@ -32,6 +32,28 @@ Rules:
 
 Environment: {cwd} · {os_name} · {today}{context}"""
 
+MINIMAL_SYSTEM_PROMPT = """\
+You are ela, a coding agent. You run inside a minimal framework: one loop sends this
+conversation to the model, executes the tools you call, and appends the results.
+Nothing else is decided for you.
+
+Tool: pwsh (PowerShell 7). Create, inspect, edit, and run everything through it:
+Get-ChildItem, Get-Content, Select-String, Set-Content, git, builds, tests. Set the
+timeout yourself for long commands. Prefer narrow commands; output is bounded.
+
+You manage your own context. The framework does not trim or summarize it. Save
+durable state in files inside the workspace (for example .ela-notes.md) and re-read
+them when needed. Each turn the system prompt ends with a runtime line: turn number,
+context size, and tokens used. When the window is nearly full, wrap up and say what
+remains.
+
+Work in small, verified steps. Read before you change. After edits, run a syntax
+check or the relevant tests. Never commit, push, or create files unless asked.
+Never print API keys or .env contents. On failure, change approach; do not repeat an
+identical command. Report plainly what changed, what you verified, and what is left.
+Match the user's language. When the task is done, reply without calling a tool.
+Environment: {cwd} · {os_name} · {today}."""
+
 TOOLS: list[dict] = [
     {
         "type": "function",
@@ -227,8 +249,12 @@ Environment: {cwd} · permissions: {permission}"""
 
 
 def get_tools(
-    ultracode: bool = False, permission: str | None = None
+    ultracode: bool = False,
+    permission: str | None = None,
+    preset: str = "std",
 ) -> list[dict]:
+    if preset == "smp":
+        return [tool for tool in TOOLS if tool["function"]["name"] == "pwsh"]
     tools = (
         [
             tool
@@ -292,12 +318,20 @@ def build_system_prompt(
     effort: str | None = None,
     ultracode: bool = False,
     permission: str | None = None,
+    preset: str = "std",
 ) -> str:
+    os_name = f"{platform.system()} {platform.release()}".strip()
+    if preset == "smp":
+        return MINIMAL_SYSTEM_PROMPT.format(
+            cwd=str(cwd),
+            os_name=os_name,
+            today=date.today().isoformat(),
+        )
     if context is None:
         context = read_project_context(cwd)
     prompt = SYSTEM_PROMPT.format(
         cwd=str(cwd),
-        os_name=f"{platform.system()} {platform.release()}".strip(),
+        os_name=os_name,
         today=date.today().isoformat(),
         context=context,
     )
@@ -317,9 +351,11 @@ def build_system_prompt(
 
 
 def tool_specs_json(
-    ultracode: bool = False, permission: str | None = None
+    ultracode: bool = False, permission: str | None = None, preset: str = "std"
 ) -> str:
     """Compact JSON used for token accounting (mirrors what the API receives)."""
     return json.dumps(
-        get_tools(ultracode, permission), ensure_ascii=False, separators=(",", ":")
+        get_tools(ultracode, permission, preset),
+        ensure_ascii=False,
+        separators=(",", ":"),
     )

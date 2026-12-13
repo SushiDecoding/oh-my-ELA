@@ -313,6 +313,7 @@ class UI:
 
     verbose = False
     show_reasoning = True
+    preset = "std"
     supports_modal_ask = True
     supports_modal_effort = False
     supports_permission_modal = False
@@ -367,6 +368,7 @@ class UI:
     def println(self, text: str = "") -> None: ...
     def set_permission(self, mode: str) -> None: ...
     def set_effort(self, effort: str, ultracode: bool) -> None: ...
+    def set_preset(self, preset: str) -> None: ...
     def open_effort(self, effort: str, ultracode: bool, on_apply) -> None: ...
     def goal_start(self, goal: str) -> None:
         self.info(f"goal · {one_line(goal, 100)}")
@@ -518,6 +520,7 @@ class TerminalUI(UI):
         self.permission_label = "ask"
         self.effort_level = "medium"
         self.ultracode = False
+        self.preset = "std"
         self.logged_in = True
         self.on_permission_cycle = None
         self._spinner: Spinner | None = None
@@ -626,6 +629,8 @@ class TerminalUI(UI):
             mode = f"{self.permission_label} · {self.effort_level}"
             if self.ultracode:
                 mode += " · ultra"
+            if self.preset != "std":
+                mode += f" · {self.preset}"
             identity = self.model if self.logged_in else "not logged in"
             left = f" {identity} · {mode} · {shorten_cwd(self.cwd, 40)}"
             gap = max(2, width - len(left) - len(right) - 2)
@@ -779,6 +784,9 @@ class TerminalUI(UI):
     def set_effort(self, effort: str, ultracode: bool) -> None:
         self.effort_level = effort
         self.ultracode = ultracode
+
+    def set_preset(self, preset: str) -> None:
+        self.preset = preset
 
     def set_logged_in(self, logged_in: bool) -> None:
         self.logged_in = bool(logged_in)

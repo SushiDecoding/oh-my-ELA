@@ -4,9 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ela.budget import BASE_BUDGET, MAX_BUDGET, breakdown
+from ela.budget import BASE_BUDGET, MAX_BUDGET, MINIMAL_BUDGET, breakdown
 from ela.prompt import (
     MAX_CONTEXT_CHARS,
+    MINIMAL_SYSTEM_PROMPT,
     TOOLS,
     build_system_prompt,
     get_tools,
@@ -39,6 +40,39 @@ class PromptBudgetTests(unittest.TestCase):
         data = breakdown(Path.cwd())
         self.assertGreaterEqual(data["base_left"], 50, f"base too tight: {data}")
         self.assertGreaterEqual(data["max_left"], 50, f"max too tight: {data}")
+        self.assertGreaterEqual(data["smp_left"], 50, f"smp too tight: {data}")
+
+    def test_minimal_prompt_within_budget(self):
+        data = breakdown(Path.cwd())
+        self.assertLessEqual(
+            data["smp"],
+            MINIMAL_BUDGET,
+            f"minimal prompt budget exceeded: {data}",
+        )
+        self.assertGreater(data["smp_system"], 0)
+        self.assertGreater(data["smp_tools"], 0)
+
+    def test_minimal_prompt_is_about_200_words(self):
+        words = len(MINIMAL_SYSTEM_PROMPT.split())
+        self.assertGreaterEqual(words, 180)
+        self.assertLessEqual(words, 220)
+        self.assertIn("pwsh", MINIMAL_SYSTEM_PROMPT)
+        self.assertIn("manage your own context", MINIMAL_SYSTEM_PROMPT)
+
+    def test_minimal_preset_exposes_only_pwsh(self):
+        for ultracode in (False, True):
+            names = {
+                tool["function"]["name"]
+                for tool in get_tools(ultracode, "full", "smp")
+            }
+            self.assertEqual(names, {"pwsh"})
+
+    def test_minimal_prompt_ignores_project_context(self):
+        prompt = build_system_prompt(
+            Path.cwd(), context="\n\nProject instructions: SECRET RULES", preset="smp"
+        )
+        self.assertNotIn("SECRET RULES", prompt)
+        self.assertNotIn("Project instructions", prompt)
 
     def test_max_budget_is_the_hard_ceiling(self):
         self.assertEqual(MAX_BUDGET, 1500)

@@ -60,6 +60,7 @@ STYLE = Style.from_dict(
         "footer.readonly": "#5fd787",
         "footer.autoreview": "#87d7ff bold",
         "footer.ultra": "#d787ff bold",
+        "footer.preset": "#87d7ff bold",
         "footer.goal": "#d787ff",
         "modal": "#e8e8e8",
         "modal.title": "#5fd7af bold",

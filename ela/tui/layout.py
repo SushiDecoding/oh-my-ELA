@@ -458,6 +458,8 @@ class LayoutMixin:
         left.append(("class:footer", f"  ·  {self.effort_level}"))
         if self.ultracode:
             left.append(("class:footer.ultra", "  ·  ultra"))
+        if self.preset != "std":
+            left.append(("class:footer.preset", f"  ·  {self.preset}"))
         if self.goal_total:
             left.append(
                 (

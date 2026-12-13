@@ -25,8 +25,10 @@ The parser now handles nested blocks.
 
 `oh-my-elagent` 只做四件事：**流式对话、调用工具、保存会话、保持安静**。
 
-- 核心提示词 + 6 工具：**867 / 1200 tokens**；ultracode + AutoReview 全量 **974 / 1500**
-  （`ela --tokens` 可复验）
+- 核心提示词 + 6 工具：**867 / 1200 tokens**；ultracode + AutoReview 全量 **974 / 1500**；
+  极简预设 **416 / 500**（`ela --tokens` 可复验）
+- 两套预设：`ela` 进入上次使用的预设，`ela -std` 标准，`ela -smp` 极简（200 词提示、
+  仅 `pwsh`、模型自管上下文）
 - 全屏 TUI（alternate screen）：左上角 ELA ASCII logo、主界面无背景填充、可滚动
   transcript、输入、footer 状态栏；弹层固定在输入栏上方，不填充背景
 - `/login` 内置常用端点（OpenAI、DeepSeek、OpenRouter、Groq、Mistral、xAI、
@@ -34,7 +36,7 @@ The parser now handles nested blocks.
   登录后自动拉取模型，`↑/↓` 选择、`Enter` 应用
 - `/goal <task>` 单次目标：先列 task 清单，再逐项完成，全部完成后才输出结果；
   普通输入不会触发规划
-- 默认 6 个工具，输出全部有界：`read` `write` `edit` `pwsh` `search` `askuser`
+- 标准预设 6 个工具，输出全部有界：`read` `write` `edit` `pwsh` `search` `askuser`
 - 思考深度 `/effort` + ultracode 并行子 agent；goal + ultracode 时每个 task 一个子 agent
 - 默认**展开模型的思维链**（`reasoning_content`）：`ctrl+t` 或 `/cot` 折叠；思维链只显示、
   不写回会话，也不污染 `--json` 输出
@@ -101,6 +103,7 @@ Windows 上本机已放置入口脚本，且两个 cmd/PowerShell 入口位于�
 | `ELA_HOME` | 配置和会话目录，默认 `~/.ela` |
 | `ELA_STREAM_USAGE` | 设为 `0` 可关闭 `stream_options.usage` |
 | `ELA_PERMISSION` | 启动权限模式：`auto` / `ask` / `readonly` / `autoreview` |
+| `ELA_PRESET` | 启动预设：`std` / `smp`（显式 `-std` / `-smp` 优先） |
 | `ELA_INLINE` | 设为 `1` 强制使用滚动 REPL |
 | `ELA_COT` | 设为 `0` / `false` / `off` 折叠思维链（默认展开） |
 | `ELA_PWSH` | 强制指定 PowerShell 可执行文件（默认优先 7-preview，其次 stable 7） |
@@ -131,6 +134,7 @@ ela --init
 ```json
 {
   "model": "gpt-4.1-mini",
+  "preset": "std",
   "context_window": 128000,
   "max_steps": 0,
   "stream_usage": true,
@@ -143,13 +147,16 @@ ela --init
 
 `max_steps` 为 `0` 表示不限制单轮工具步数（默认）；设为正整数则在该轮模型调用
 次数达到上限时停止并提示。旧配置里的 `max_steps: 40` 仍会生效，用 `/maxstep off`
-清除即可。可手动加入 `base_url`、`api_key`、`temperature`、`max_tokens`。
+提升清除即可。可手动加入 `base_url`、`api_key`、`temperature`、`max_tokens`。
+`preset` 记录上次使用的预设（`std` / `smp`），`ela -std` / `ela -smp` 会更新它。
 环境变量仍然优先于这里的所有值。
 
 ## 使用
 
 ```bash
-ela                          # 全屏交互模式（默认 Ask Mode）
+ela                          # 全屏交互模式（上次使用的预设）
+ela -std                     # 标准预设，并记住为下次默认
+ela -smp                     # 极简预设，并记住为下次默认
 ela --inline                 # 滚动 REPL（不使用 alternate screen）
 ela --permission auto        # Auto Mode 启动
 ela --permission autoreview  # AutoReview Mode 启动
@@ -166,6 +173,24 @@ ela --tokens                 # 打印提示词预算
 `ELA_INLINE=1` 也可以强制使用滚动 REPL；管道、重定向等非 TTY 环境会自动回退到 inline 模式。
 一次性模式默认也是 `ask`，没有交互界面可以审批写/命令；需要自动化写入时请显式使用
 `--permission auto`（或 `-y`，或把配置里的 `permission` 设为 `auto`）。
+极简预设（`-smp`）例外：它默认使用 Auto Mode。
+
+### 预设
+
+- `ela`：使用上次选择的预设，保存在 `~/.ela/config.json` 的 `preset`，默认 `std`。
+- `ela -std`：标准预设，即上面的 6 工具完整模式；显式选择会写回配置。
+- `ela -smp`：极简预设，参考 Microsoft [FreeHand](https://github.com/microsoft/FreeHand)：
+  - 系统提示约 200 词，只给 `pwsh` 一个工具；没有 `read`/`write`/`edit`/`search`/`askuser`，
+    文件和仓库操作全部通过 PowerShell 完成。
+  - 上下文不做自动裁剪或摘要，由模型自己管理；每轮 system prompt 末尾追加
+    `Runtime:` 仪表（轮次、上下文占用、累计 tokens），模型可据此收尾或记笔记。
+  - 不注入 `ELA.md` / `AGENTS.md`，不提供 `/goal` 和 ultracode；`/goal` 与
+    `/effort ultracode on` 会直接拒绝。
+  - 默认 **Auto Mode（完全访问）**，因为 FreeHand 式循环不弹审批；显式
+    `--permission` / `-y` / `ELA_PERMISSION` 仍然优先。请只在可信目录使用。
+  - 提示词预算 **416 / 500 tokens**。
+- 两个预设共用 `/login`、`/model`、`/resume`、`/export`、`/cot`、权限切换和会话格式；
+  `ELA_PRESET=std|smp` 可为脚本指定预设，但不会写回配置。
 
 首次使用可以直接运行 `ela`，即使还没有配置模型：
 
@@ -311,6 +336,8 @@ tool call 只算 1 步。
   过长时省略中间并标注省略量，避免只看前缀。子 agent 的请求会带 `[subagent: ...]` 标签，
   多个请求串行排队。
 - Auto Mode 不弹审批、放开所有路径；请只在可信环境使用。
+- 极简预设（`-smp`）默认 Auto Mode（完全访问）；只有显式 `--permission` / `-y` /
+  `ELA_PERMISSION` 会改变它。
 - 启动权限由 `config.permission` / `--permission` 决定；`shift+tab` 的切换只作用于当前会话。
 - 权限层约束的是**模型发起的工具调用**；你在输入行直接执行的 `!cmd` / `!!cmd` 视为已授权。
 
@@ -407,15 +434,20 @@ $ ela --tokens
   max total         974
   max budget       1500
   max headroom      526
+  smp system        307
+  smp tools         109
+  smp total         416
+  smp budget        500
+  smp headroom       84
 ```
 
 `base` 是 6 工具常规模式（medium effort + Ask 权限）；`max` 是 high effort +
-ultracode + AutoReview（含 `askuser` 和 `task`）。**1500 是硬上限**，base 上限设为
-1200，两者都留大量余量：预算贴着上限会逼着每次改工具描述都从别处抠字，
-反而写出更差的描述。
+ultracode + AutoReview（含 `askuser` 和 `task`）；`smp` 是极简预设（200 词提示 +
+仅 `pwsh`）。**1500 是硬上限**，base 上限设为 1200，smp 上限 500，都留余量：
+预算贴着上限会逼着每次改工具描述都从别处抠字，反而写出更差的描述。
 
 计数使用 `tiktoken` 的 `cl100k_base`，与 DeepSeek / OpenAI 实际分词器有 ±10% 偏差，
-所以宁留余量也不卡死一个整数。测试会强制保证两个变体都不超过各自上限：
+所以宁留余量也不卡死一个整数。测试会强制保证三个变体都不超过各自上限：
 
 ```bash
 python -m unittest discover -s tests
@@ -430,7 +462,7 @@ python -m unittest discover -s tests
 ela/
   cli.py       入口、slash 命令、一次性/交互模式
   agent.py     流式调用、工具循环、压缩、导出
-  prompt.py    系统提示与工具 schema（核心预算）
+  prompt.py    系统提示（std/smp）与工具 schema（核心预算）
   tools.py     read/write/edit/pwsh/search
   paths.py     统一的原生路径解析（文件工具与权限共用）
   permissions.py  Auto/Ask/Readonly/AutoReview、路径收敛、审批
@@ -451,7 +483,7 @@ ela/
     core.py       FullScreenUI：事件队列、生命周期、UI 接口
   providers.py /login 的端点预设（云端 + 本地）
   config.py    环境变量与 ~/.ela/config.json
-tests/         209 个单元测试 + mock/本地模型端到端验证
+tests/         229 个单元测试 + mock/本地模型端到端验证
 ```
 
 ## 设计取舍
@@ -468,6 +500,8 @@ tests/         209 个单元测试 + mock/本地模型端到端验证
   嵌套深度上限为 2，grandchild 不再带 `task`，防止无限递归。
 - **Goal 模式**：plan/task/final 都是普通 agent turn，内部 prompt 用 `[ela-internal]`
   标记并从 resume/export 中隐藏；ultracode 下按依赖波次分配子 agent。
+- **极简预设**：参考 Microsoft FreeHand，把工具裁到单个 `pwsh`、提示词压到约 200 词、
+  关闭自动上下文裁剪，只保留运行时仪表，把策略交还给模型；默认 Auto Mode，不是沙箱。
 - **登录/模型发现**：没有凭据也能启动；`/login` 提供云端与本地的 OpenAI 兼容端点预设，
   先用一次 `/models` 请求验证，成功才落盘并弹出模型选择，失败回滚；`/model` 随时可
   重新拉取，不写死模型列表。模型发现使用 20 秒超时、不重试，避免端点无响应时长时间卡住。

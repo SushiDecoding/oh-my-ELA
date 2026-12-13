@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from ela.config import Config, has_credentials, load_config
+from ela.config import Config, apply_environment, has_credentials, load_config
 
 
 class LoadConfigTests(unittest.TestCase):
@@ -70,6 +71,22 @@ class LoadConfigTests(unittest.TestCase):
     def test_show_reasoning_accepts_strings(self):
         self.write({"show_reasoning": "off"})
         self.assertFalse(load_config().show_reasoning)
+
+    def test_preset_defaults_to_std(self):
+        self.assertEqual(Config().preset, "std")
+        self.assertEqual(load_config().preset, "std")
+
+    def test_preset_is_loaded_and_normalized(self):
+        self.write({"preset": "smp"})
+        self.assertEqual(load_config().preset, "smp")
+        self.write({"preset": "bogus"})
+        self.assertEqual(load_config().preset, "std")
+
+    def test_ela_preset_env_is_normalized(self):
+        with mock.patch.dict(os.environ, {"ELA_PRESET": "SMP"}):
+            self.assertEqual(apply_environment(Config()).preset, "smp")
+        with mock.patch.dict(os.environ, {"ELA_PRESET": "nope"}):
+            self.assertEqual(apply_environment(Config()).preset, "std")
 
 
 class LocalEndpointTests(unittest.TestCase):

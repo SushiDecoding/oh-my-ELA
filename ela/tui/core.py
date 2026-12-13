@@ -64,6 +64,7 @@ class FullScreenUI(
         self.permission_label = "ask"
         self.effort_level = "medium"
         self.ultracode = False
+        self.preset = "std"
         self.logged_in = bool(logged_in)
         self.goal_total = 0
         self.goal_done = 0
@@ -229,6 +230,8 @@ class FullScreenUI(
         elif name == "effort":
             self.effort_level = args[0]
             self.ultracode = bool(args[1])
+        elif name == "preset":
+            self.preset = args[0]
         elif name == "effort_open":
             self._open_effort(*args)
         elif name == "permission_show":
@@ -323,6 +326,12 @@ class FullScreenUI(
         else:
             self.effort_level = effort
             self.ultracode = bool(ultracode)
+
+    def set_preset(self, preset: str) -> None:
+        if self._app_running:
+            self._post("preset", preset)
+        else:
+            self.preset = preset
 
     def set_logged_in(self, logged_in: bool) -> None:
         if self._app_running:
