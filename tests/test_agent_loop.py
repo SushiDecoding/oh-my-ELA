@@ -579,6 +579,96 @@ class MinimalPresetTests(unittest.TestCase):
         names = {tool["function"]["name"] for tool in agent.tools}
         self.assertEqual(names, {"pwsh"})
 
+    def test_permissions_are_locked_to_full(self):
+        manager = PermissionManager(self.cwd, PermissionMode.ASK)
+        agent = Agent(
+            Config(model="m", preset="smp"),
+            self.cwd,
+            NullUI(),
+            NullSession(self.cwd),
+            client=object(),
+            permissions=manager,
+        )
+        self.assertTrue(manager.locked)
+        self.assertEqual(manager.mode, PermissionMode.FULL)
+        manager.cycle()
+        manager.set_mode(PermissionMode.READONLY)
+        self.assertEqual(manager.mode, PermissionMode.FULL)
+
+
+class ChatModeTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def make_agent(self, streams=None):
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions(streams or []))
+        )
+        return Agent(
+            Config(model="m", preset="smp"),
+            self.cwd,
+            NullUI(),
+            NullSession(self.cwd),
+            client=client,
+            permissions=PermissionManager(self.cwd, PermissionMode.ASK),
+            preset="chat",
+        )
+
+    def test_chat_has_no_tools_and_minimal_prompt(self):
+        agent = self.make_agent()
+        self.assertEqual(agent.preset, "chat")
+        self.assertEqual(agent.tools, [])
+        self.assertIn("manage your own context", agent.system_prompt)
+        self.assertNotIn("Read/search before editing", agent.system_prompt)
+        self.assertTrue(agent.permissions.locked)
+        self.assertEqual(agent.permissions.mode, PermissionMode.FULL)
+
+    def test_runtime_meter_is_appended(self):
+        agent = self.make_agent()
+        agent.messages.append({"role": "user", "content": "hi"})
+        agent._sync_system_prompt()
+        self.assertIn("Runtime:", agent.messages[0]["content"])
+
+    def test_request_omits_tools(self):
+        stream = [
+            chunk(delta("hi"), finish="stop"),
+            chunk(usage=SimpleNamespace(prompt_tokens=3, completion_tokens=1)),
+        ]
+        agent = self.make_agent([stream])
+        self.assertEqual(agent.run("hello"), "hi")
+        call = agent.client.chat.completions.calls[0]
+        self.assertNotIn("tools", call)
+        self.assertEqual(
+            [m["role"] for m in agent.messages],
+            ["system", "user", "assistant"],
+        )
+
+    def test_tool_call_deltas_are_ignored(self):
+        tool_delta = SimpleNamespace(
+            index=0,
+            id="call_chat",
+            function=SimpleNamespace(
+                name="pwsh", arguments='{"command": "echo hi"}'
+            ),
+        )
+        stream = [
+            chunk(delta("just text", tool_calls=[tool_delta]), finish="stop")
+        ]
+        agent = self.make_agent([stream])
+        self.assertEqual(agent.run("hello"), "just text")
+        self.assertNotIn("tool_calls", agent.messages[-1])
+        self.assertNotIn("tool", [m["role"] for m in agent.messages])
+
+    def test_ultracode_is_forced_off(self):
+        agent = self.make_agent()
+        agent.set_ultracode(True)
+        self.assertFalse(agent.ultracode)
+        self.assertEqual(agent.tools, [])
+
 
 if __name__ == "__main__":
     unittest.main()

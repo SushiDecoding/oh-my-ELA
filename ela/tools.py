@@ -427,9 +427,20 @@ def _find_pwsh() -> str | None:
     )
 
 
+def _no_window_kwargs() -> dict[str, Any]:
+    """Keep child consoles hidden (desktop app runs under pythonw)."""
+    if os.name == "nt":
+        flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flag:
+            return {"creationflags": flag}
+    return {}
+
+
 def _popen_group_kwargs() -> dict[str, Any]:
     if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        return {"creationflags": flags}
     return {"start_new_session": True}
 
 
@@ -441,6 +452,7 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
+                **_no_window_kwargs(),
             )
         except (OSError, subprocess.SubprocessError):
             pass
@@ -766,6 +778,7 @@ def _search_rg(pattern: str, target: Path, cwd: Path, mode: str) -> str | None:
         encoding="utf-8",
         errors="replace",
         timeout=30,
+        **_no_window_kwargs(),
     )
     if proc.returncode == 2:
         return "Error: " + (proc.stderr.strip() or "invalid search")

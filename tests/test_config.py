@@ -68,6 +68,10 @@ class LoadConfigTests(unittest.TestCase):
     def test_reasoning_is_expanded_by_default(self):
         self.assertTrue(Config().show_reasoning)
 
+    def test_verbose_is_on_by_default(self):
+        self.assertTrue(Config().verbose)
+        self.assertTrue(load_config().verbose)
+
     def test_show_reasoning_accepts_strings(self):
         self.write({"show_reasoning": "off"})
         self.assertFalse(load_config().show_reasoning)

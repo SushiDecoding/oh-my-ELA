@@ -288,7 +288,7 @@ class MarkdownStream:
         return "".join(out)
 
 
-def make_slash_completer():
+def make_slash_completer(preset_getter=None):
     from prompt_toolkit.completion import Completer, Completion
 
     class SlashCompleter(Completer):
@@ -296,7 +296,11 @@ def make_slash_completer():
             text = document.text_before_cursor
             if not text.startswith("/") or " " in text or "\n" in text:
                 return
+            preset = preset_getter() if preset_getter else "std"
+            hidden = {"/permissions"} if preset in ("smp", "chat") else set()
             for name, description in COMMANDS:
+                if name in hidden:
+                    continue
                 if name.startswith(text):
                     yield Completion(
                         name,
@@ -626,7 +630,11 @@ class TerminalUI(UI):
             verbose = " · verbose" if self.verbose else ""
             right = f"ctx {self.context_percent}%{verbose}"
             width = terminal_width()
-            mode = f"{self.permission_label} · {self.effort_level}"
+            mode = (
+                self.effort_level
+                if self.preset in ("smp", "chat")
+                else f"{self.permission_label} · {self.effort_level}"
+            )
             if self.ultracode:
                 mode += " · ultra"
             if self.preset != "std":
@@ -640,7 +648,7 @@ class TerminalUI(UI):
             self._session = PromptSession(
                 history=FileHistory(str(HISTORY_PATH)),
                 auto_suggest=AutoSuggestFromHistory(),
-                completer=make_slash_completer(),
+                completer=make_slash_completer(lambda: self.preset),
                 complete_while_typing=True,
                 key_bindings=bindings,
                 style=style,

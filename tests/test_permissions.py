@@ -152,6 +152,21 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual(manager.cycle(), PermissionMode.FULL)
         self.assertEqual(manager.cycle(), PermissionMode.ASK)
 
+    def test_locked_manager_stays_full(self):
+        manager = PermissionManager(self.cwd, PermissionMode.ASK, locked=True)
+        self.assertTrue(manager.locked)
+        self.assertEqual(manager.mode, PermissionMode.FULL)
+        manager.set_mode(PermissionMode.READONLY)
+        self.assertEqual(manager.mode, PermissionMode.FULL)
+        self.assertEqual(manager.cycle(), PermissionMode.FULL)
+
+        manager = PermissionManager(self.cwd, PermissionMode.ASK)
+        manager.lock()
+        self.assertTrue(manager.locked)
+        self.assertEqual(manager.mode, PermissionMode.FULL)
+        manager.set_mode(PermissionMode.AUTOREVIEW)
+        self.assertEqual(manager.mode, PermissionMode.FULL)
+
     def test_autoreview_safe_skips_user_approval(self):
         manager = PermissionManager(self.cwd, PermissionMode.AUTOREVIEW)
         ui = FakeUI(allow=False)

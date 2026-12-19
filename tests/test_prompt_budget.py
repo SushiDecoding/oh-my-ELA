@@ -60,6 +60,15 @@ class PromptBudgetTests(unittest.TestCase):
         self.assertIn("manage your own context", MINIMAL_SYSTEM_PROMPT)
         self.assertIn("input", MINIMAL_SYSTEM_PROMPT)
 
+    def test_minimal_prompt_includes_effort_hint(self):
+        low = build_system_prompt(Path.cwd(), effort="low", preset="smp")
+        high = build_system_prompt(Path.cwd(), effort="high", preset="chat")
+        self.assertIn("Effort:", low)
+        self.assertIn("Effort:", high)
+        self.assertNotIn(
+            "Effort:", build_system_prompt(Path.cwd(), preset="smp")
+        )
+
     def test_pwsh_advertises_stdin(self):
         pwsh = next(
             tool for tool in TOOLS if tool["function"]["name"] == "pwsh"
@@ -73,6 +82,14 @@ class PromptBudgetTests(unittest.TestCase):
                 for tool in get_tools(ultracode, "full", "smp")
             }
             self.assertEqual(names, {"pwsh"})
+
+    def test_chat_mode_exposes_no_tools_and_uses_minimal_prompt(self):
+        for ultracode in (False, True):
+            self.assertEqual(get_tools(ultracode, "full", "chat"), [])
+        prompt = build_system_prompt(Path.cwd(), preset="chat")
+        self.assertEqual(
+            prompt, build_system_prompt(Path.cwd(), preset="smp")
+        )
 
     def test_minimal_prompt_ignores_project_context(self):
         prompt = build_system_prompt(

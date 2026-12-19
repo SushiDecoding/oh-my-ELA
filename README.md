@@ -28,7 +28,8 @@ The parser now handles nested blocks.
 - 核心提示词 + 6 工具：**900 / 1200 tokens**；ultracode + AutoReview 全量 **1007 / 1500**；
   极简预设 **488 / 600**（`ela --tokens` 可复验）
 - 两套预设：`ela` 进入上次使用的预设，`ela -std` 标准，`ela -smp` 极简（200 词提示、
-  仅 `pwsh`、模型自管上下文）
+  仅 `pwsh`、模型自管上下文）；`ela -chat` 为 chat 模式（复用 `smp` 提示词、
+  不发送任何工具、无 tool call）
 - 全屏 TUI（alternate screen）：左上角 ELA ASCII logo、主界面无背景填充、可滚动
   transcript、输入、footer 状态栏；弹层固定在输入栏上方，不填充背景
 - `/login` 内置常用端点（OpenAI、DeepSeek、OpenRouter、Groq、Mistral、xAI、
@@ -138,7 +139,7 @@ ela --init
   "context_window": 128000,
   "max_steps": 0,
   "stream_usage": true,
-  "verbose": false,
+  "verbose": true,
   "show_reasoning": true,
   "timeout": 300.0,
   "permission": "ask"
@@ -157,6 +158,7 @@ ela --init
 ela                          # 全屏交互模式（上次使用的预设）
 ela -std                     # 标准预设，并记住为下次默认
 ela -smp                     # 极简预设，并记住为下次默认
+ela -chat                    # chat 模式：smp 提示词、无 tool call（不写回配置）
 ela --inline                 # 滚动 REPL（不使用 alternate screen）
 ela --permission auto        # Auto Mode 启动
 ela --permission autoreview  # AutoReview Mode 启动
@@ -173,7 +175,7 @@ ela --tokens                 # 打印提示词预算
 `ELA_INLINE=1` 也可以强制使用滚动 REPL；管道、重定向等非 TTY 环境会自动回退到 inline 模式。
 一次性模式默认也是 `ask`，没有交互界面可以审批写/命令；需要自动化写入时请显式使用
 `--permission auto`（或 `-y`，或把配置里的 `permission` 设为 `auto`）。
-极简预设（`-smp`）例外：它默认使用 Auto Mode。
+极简预设（`-smp`）与 chat 模式（`-chat`）例外：权限锁定为 Auto Mode（完全访问），不可更改。
 
 ### 预设
 
@@ -190,9 +192,17 @@ ela --tokens                 # 打印提示词预算
     `Runtime:` 仪表（轮次、上下文占用、累计 tokens），模型可据此收尾或记笔记。
   - 不注入 `ELA.md` / `AGENTS.md`，不提供 `/goal` 和 ultracode；`/goal` 与
     `/effort ultracode on` 会直接拒绝。
-  - 默认 **Auto Mode（完全访问）**，因为 FreeHand 式循环不弹审批；显式
-    `--permission` / `-y` / `ELA_PERMISSION` 仍然优先。请只在可信目录使用。
+  - 权限锁定为 **Auto Mode（完全访问）**：`--permission` / `-y` / `ELA_PERMISSION`、
+    `/permissions`、`shift+tab` 都无法修改；界面不显示权限状态与调整入口
+    （footer / toolbar 不显示，`/help` 与 slash 补全不含 `/permissions`）。
   - 提示词预算 **488 / 600 tokens**。
+- `ela -chat`：chat 模式，纯对话，不提供任何工具（请求不携带 `tools`，
+  模型不会产生 tool call）：
+  - 系统提示词直接复用 `smp` 极简提示（含 `Runtime:` 仪表），不做上下文裁剪。
+  - 只是一次运行模式，不会写回 `~/.ela/config.json` 的 `preset`；下次 `ela` 仍使用
+    上次保存的 `std` / `smp`。
+  - 权限同样锁定为 **Auto Mode（完全访问）**，不显示权限状态与调整入口。
+  - 不提供 `/goal` 和 ultracode；`/goal` 与 `/effort ultracode on` 会拒绝。
 - 两个预设共用 `/login`、`/model`、`/resume`、`/export`、`/cot`、权限切换和会话格式；
   `ELA_PRESET=std|smp` 可为脚本指定预设，但不会写回配置。
 
@@ -340,9 +350,10 @@ tool call 只算 1 步。
   过长时省略中间并标注省略量，避免只看前缀。子 agent 的请求会带 `[subagent: ...]` 标签，
   多个请求串行排队。
 - Auto Mode 不弹审批、放开所有路径；请只在可信环境使用。
-- 极简预设（`-smp`）默认 Auto Mode（完全访问）；只有显式 `--permission` / `-y` /
-  `ELA_PERMISSION` 会改变它。
-- 启动权限由 `config.permission` / `--permission` 决定；`shift+tab` 的切换只作用于当前会话。
+- 极简预设（`-smp`）与 chat 模式（`-chat`）的权限锁定为 Auto Mode（完全访问）：
+  `--permission` / `-y` / `ELA_PERMISSION` 均被忽略；界面不显示权限状态与调整入口，
+  `shift+tab` 无效果，`/permissions` 提示不可调整。
+- 其余模式下启动权限由 `config.permission` / `--permission` 决定；`shift+tab` 的切换只作用于当前会话。
 - 权限层约束的是**模型发起的工具调用**；你在输入行直接执行的 `!cmd` / `!!cmd` 视为已授权。
 
 ### Goal 命令
@@ -382,6 +393,116 @@ tool call 只算 1 步。
 `/resume`、`--continue` 和 `--resume` 会恢复该模型，除非启动时显式指定了
 `--model` 或 `ELA_MODEL`；`/model` 切换模型时也会更新会话元数据。
 上下文超过窗口的约 78% 时，会自动丢弃最旧的完整轮次；`/compact` 则用模型摘要替换历史。
+
+## 桌面端（ela desktop）
+
+`ela desktop` 用 **Pyloid**（PySide6 WebEngine）承载 Web UI，界面参考
+[Nwflower/dsh-claude-style](https://github.com/Nwflower/dsh-claude-style) 的 dsh（DeepSeek Harness）模式；
+后端复用同一套 Agent、权限层与会话 JSONL，无前端构建步骤、无外部 CDN。
+
+- **读取 CLI 记录**：侧栏按工作区列出 `~/.ela/sessions/*.jsonl`，点击即可恢复终端会话，
+  JSONL 与 CLI 完全互通（桌面端追加的消息，终端 `ela --continue` / `/resume` 可继续）。
+  首页「概览 / 模型」面板统计 CLI 记录：会话数、消息数、Token 估算、活跃天数、高峰时段、
+  最常用模型、20 周活跃热力图；`Ctrl+K` 全局搜索会话标题、模型、工作区与消息内容。
+- **Agent 预设切换（dsh 风格）**：顶栏「标准模式」徽标或输入区上方的预设芯片打开 popover，
+  在 标准模式 `std` / 极简模式 `smp` / 对话模式 `chat` 之间即时切换，等价于 `-std` / `-smp` / `-chat`。
+  `std` / `smp` 会写回 `~/.ela/config.json` 的 `preset`；`chat` 仅本次桌面会话有效。
+  切到 `smp` / `chat` 会锁定权限为完全访问并关闭 ultracode；思考深度（low / medium / high）
+  在三种预设下都可调，`smp` / `chat` 会同步写入 `reasoning_effort` 与极简提示词；
+  切回 `std` 恢复 `config.permission`。
+- **权限 / 思考深度 / 模型**：底部状态栏对应 dsh 的 footer——「工作区内修改」选择
+  Ask / Auto / Readonly / AutoReview；High / Medium / Low 选择 effort 与 ultracode；
+  模型、权限、思考深度、ultracode、思维链开关以及外观/主页偏好都**默认自动保存**到
+  `~/.ela/config.json`（`chat` 预设仍仅本次桌面会话有效），重启后自动恢复；
+  模型名拉取 `GET {base_url}/models` 列表；未登录时在登录面板选择端点预设、填写
+  Base URL 与 API key，验证成功才落盘并弹出模型选择。
+- **模型登录记录**：每次登录成功会自动保存为一条登录记录（名称、端点、加密显示的 key、该端点上次选择的模型）；
+  首次启动时当前已登录配置也会自动沉淀为记录。设置 →「模型」页可查看、切换、删除登录记录，
+  或点击「保存当前登录」「新增登录」；模型选择浮窗/弹窗顶部也会列出已保存的登录，点击即可切换端点并恢复其模型。
+- **上下文窗口自动探测**：拉取模型列表时读取端点提供的 `context_length` / `context_window` 等元数据
+  （兼容 OpenRouter 的 `top_provider.context_length`），缺失时按模型名推断常见厂商窗口；
+  选中模型后自动更新并保存 `config.json` 的 `context_window`。窗口大小只在模型选择列表中标注（如 `128k`），
+  不在底部状态栏显示。
+- **对话**：右侧用户气泡、Markdown 回答（表格、代码块复制、任务列表、引用）、
+  默认展开的「思考过程」卡片、可展开的工具调用卡片；Ask / AutoReview 弹出授权框
+  （`Enter` 允许 / `Esc` 拒绝），`askuser` 渲染为选择题。回合顶部显示
+  「已完成，用时 X 秒 · 步数 · tokens」。
+- **上下文窗口浮窗**：右下角占用环可点击，弹出类似 Qoder 的浮窗，展示上下文总量与百分比、
+  进度条、分项占用（系统提示词、系统工具、用户消息、助手回复、工具结果、其他），
+  以及本次会话的**模型输出速度**（completion tokens / 生成耗时）与**缓存命中率**
+  （兼容 OpenAI cached_tokens、DeepSeek prompt_cache_hit_tokens 等字段）；
+  底部「压缩上下文」按钮直接执行 `/compact`（运行中或无对话时禁用）。
+- **历史记录管理**：侧栏会话悬停时提供归档与删除按钮（删除需确认）；归档文件移到
+  `~/.ela/archive`，CLI 会话列表不再显示。设置 →「归档记录」页可逐条恢复、单条删除、
+  全选后批量删除（均需确认，永久删除不可恢复）。
+- **设置分页**：外观（主题 + 6 套配色）、主页（修改显示名称与头像，自动保存到
+  `~/.ela/config.json` 并同步 localStorage）、对话（思维链开关/预设/权限）、账户（端点/key/模型）、
+  模型（登录记录）、归档记录、关于。所有设置项修改即保存，无需额外确认。
+  首页欢迎语旁悬停可快捷打开「主页」设置。
+- **右侧边栏**：顶栏右侧的按钮展开独立的右侧边栏，不影响左侧会话列表。
+  「文件」页签列出当前会话中模型通过 `write` / `edit` 产出的文件（点击预览内容、可复制），
+  模型写入新文件后列表会自动刷新；「终端」页签在工作区执行 PowerShell 命令，
+  支持命令历史（↑ / ↓）、停止取消与清空，输出不会写入对话上下文。
+- **输入区**：`/` 补全命令，`!cmd` / `!!cmd` 运行 pwsh，运行中按钮变为停止；
+  支持 `/help /login /model /effort /permissions /goal /new /compact /session /
+  resume /export /verbose /cot /status`。
+- **外观**：dsh 风格深色配色（深海），可切换跟随系统 / 浅色 / 深色与 6 套配色预设
+  （深海、Claude、羊皮纸、森林、暮色、蔷薇），配色会同步到界面强调色与热力图；
+  左侧栏使用自绘 SVG logo（`ela/assets/ela.svg`，同时生成窗口/安装包图标 `ela.ico`）与 favicon；
+  左侧栏可收起为窄图标栏，右侧边栏状态会记住；`ELA_DESKTOP_DEVTOOLS=1` 打开 WebEngine 开发者工具。
+
+### 安装与运行
+
+Pyloid 0.27 固定 PySide6 6.9.2 并要求 Python 3.10–3.13；不要装进 3.14+ 环境：
+
+```powershell
+py -3.13 -m venv .venv-desktop
+.\.venv-desktop\Scripts\pip install -e ".[desktop]"
+ela desktop
+```
+
+### Windows 安装包
+
+`packaging/build.ps1` 会用 PyInstaller 分别构建 `ela.exe`（CLI，约 22 MB）与
+`ela-desktop.exe`（桌面组件，one-folder），再用 Inno Setup 6 生成安装程序：
+`dist\installer\ela-setup-0.1.0.exe`。
+
+- 安装向导与组件页为简体中文，可选择 **完整安装（CLI + Desktop）** 或 **仅安装 CLI（命令行）**（也可在组件页取消勾选 desktop）。
+- CLI 安装在 `%LOCALAPPDATA%\Programs\ela` 并自动加入用户 `PATH`（卸载时自动移除）；
+  CLI 安装后运行 `ela desktop` 会自动转交到同目录的 `desktop\ela-desktop.exe`；
+  仅安装 CLI 时会提示桌面组件未安装。
+- Desktop 组件安装在 `{app}\desktop`，生成开始菜单快捷方式（“ela desktop”），可选创建桌面快捷方式。
+- 自绘 SVG logo：`ela/assets/ela.svg`，`packaging/make_icon.py` 用 QtSvg 渲染多尺寸 `ela.ico`/`ela.png`，
+  用于安装包图标、可执行文件图标与窗口图标。
+
+重新构建（需要 `.venv-desktop` 中已安装 `pyinstaller`，以及 Inno Setup 6）：
+
+```powershell
+winget install JRSoftware.InnoSetup
+.\.venv-desktop\Scripts\pip install pyinstaller
+pwsh -File packaging\build.ps1
+# 仅重编安装包（复用已有 dist\ela.exe 与 dist\ela-desktop）：
+pwsh -File packaging\build.ps1 -SkipApps
+```
+
+工作目录旁存在 `.venv-desktop` 时，`ela desktop` 会自动用它重新执行自身
+（`ELA_DESKTOP_PYTHON` 可显式指定解释器）；`ela-desktop` 是等价入口。
+
+```bash
+ela desktop                    # 在当前目录打开桌面端
+ela desktop --continue         # 打开当前目录最近的 CLI 会话
+ela desktop --resume <id>      # 打开指定 CLI 会话
+ela desktop -smp               # 以极简预设启动并记住
+ela desktop --no-window        # 只启动本地 HTTP/SSE 服务并打印带 token 的 URL
+ela desktop --cwd D:\proj --port 8765
+```
+
+- 本地服务只监听 `127.0.0.1`，所有 `/api/*` 需要启动时生成的随机 token
+  （`X-ELA-Token` 请求头或 `?token=`）；静态资源同源提供。
+- 会话列表在窗口重新聚焦、回合结束或点击「刷新」时重新读取；CLI 与桌面端可交替
+  使用同一会话。
+- 没有 Pyloid 时 `--no-window` 仍可用普通浏览器打开（便于开发与调试）；
+  普通窗口模式会提示创建 `.venv-desktop`。
 
 ## 工具
 
@@ -488,7 +609,16 @@ ela/
     core.py       FullScreenUI：事件队列、生命周期、UI 接口
   providers.py /login 的端点预设（云端 + 本地）
   config.py    环境变量与 ~/.ela/config.json
-tests/         233 个单元测试 + mock/本地模型端到端验证
+  desktop/     Pyloid 桌面端（无前端构建步骤）
+    launch.py       `ela desktop` 参数解析、自动切换 .venv-desktop、--no-window
+    pyloid_app.py   Pyloid 窗口宿主（居中显示，加载本地 URL）
+    bridge.py       Agent 生命周期、预设/权限/模型/登录/工作区操作
+    ui.py           DesktopUI：事件 → blocks、审批与 askuser 等待队列
+    blocks.py       CLI chat 消息 ↔ 桌面 transcript block
+    history.py      跨工作区 CLI 会话、用量统计、搜索与归档/删除
+    server.py       本地 HTTP + SSE（127.0.0.1 + token 校验）
+    web/            dsh 风格前端（index.html / tokens.css / styles.css / app.js 等）
+tests/         286 个单元测试 + mock/本地模型端到端验证
 ```
 
 ## 设计取舍

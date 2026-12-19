@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -100,6 +101,17 @@ class ToolTests(unittest.TestCase):
             "edit", {"path": str(path), "old": "alpha   beta", "new": "x"}, self.cwd
         )
         self.assertIn("whitespace differs", out)
+
+    @unittest.skipUnless(os.name == "nt", "Windows creation flags only")
+    def test_pwsh_child_process_hides_console_window(self):
+        from ela import tools
+
+        flags = tools._popen_group_kwargs()["creationflags"]
+        self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(
+            tools._no_window_kwargs()["creationflags"], subprocess.CREATE_NO_WINDOW
+        )
 
     def test_pwsh_output_and_exit(self):
         out = execute_tool("pwsh", {"command": "Write-Output hello"}, self.cwd)

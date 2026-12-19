@@ -47,14 +47,67 @@ def api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 class Usage:
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_prompt_tokens: int = 0
 
     def add(self, other: "Usage") -> None:
         self.prompt_tokens += other.prompt_tokens
         self.completion_tokens += other.completion_tokens
+        self.cached_prompt_tokens += other.cached_prompt_tokens
 
     @property
     def total(self) -> int:
         return self.prompt_tokens + self.completion_tokens
+
+
+def _usage_int(source: Any, name: str) -> int:
+    value = source.get(name) if isinstance(source, dict) else getattr(source, name, None)
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _cached_tokens(usage_obj: Any) -> int:
+    """Extract cached prompt tokens across OpenAI/DeepSeek/Anthropic shapes."""
+    if usage_obj is None:
+        return 0
+    for name in (
+        "prompt_cache_hit_tokens",
+        "cached_tokens",
+        "cache_read_input_tokens",
+    ):
+        value = _usage_int(usage_obj, name)
+        if value:
+            return value
+    details = (
+        usage_obj.get("prompt_tokens_details")
+        if isinstance(usage_obj, dict)
+        else getattr(usage_obj, "prompt_tokens_details", None)
+    )
+    if details is not None:
+        value = _usage_int(details, "cached_tokens")
+        if value:
+            return value
+    if hasattr(usage_obj, "model_dump"):
+        try:
+            data = usage_obj.model_dump()
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            for name in (
+                "prompt_cache_hit_tokens",
+                "cached_tokens",
+                "cache_read_input_tokens",
+            ):
+                value = _usage_int(data, name)
+                if value:
+                    return value
+            nested = data.get("prompt_tokens_details")
+            if isinstance(nested, dict):
+                value = _usage_int(nested, "cached_tokens")
+                if value:
+                    return value
+    return 0
 
 
 def create_client(config: Config):
@@ -132,12 +185,21 @@ class Agent:
         self.ui = ui
         self.session = session
         self.client = client or create_client(config)
-        self.permissions = permissions or PermissionManager(
-            cwd, parse_mode(config.permission) or PermissionMode.ASK
+        raw_preset = preset or config.preset
+        # Chat is a runtime-only mode; it reuses the smp prompt without tools.
+        self.preset = (
+            "chat" if raw_preset == "chat" else normalize_preset(raw_preset)
         )
-        self.preset = normalize_preset(preset or config.preset)
+        locked = self.preset in ("smp", "chat")
+        self.permissions = permissions or PermissionManager(
+            cwd,
+            parse_mode(config.permission) or PermissionMode.ASK,
+            locked=locked,
+        )
+        if locked:
+            self.permissions.lock()
         self.effort = effort if effort in ("low", "medium", "high") else "medium"
-        self.ultracode = bool(ultracode) and self.preset != "smp"
+        self.ultracode = bool(ultracode) and self.preset not in ("smp", "chat")
         self.external_cancel = external_cancel
         self.subagent_depth = int(subagent_depth)
         self._cancel = threading.Event()
@@ -154,6 +216,7 @@ class Agent:
         if messages:
             self.load_messages(messages)
         self.total_usage = Usage()
+        self.generation_seconds = 0.0
         self.last_response = ""
         self.last_failed = False
         self.last_usage: Usage | None = None
@@ -189,7 +252,7 @@ class Agent:
         if self._custom_system_prompt is not None:
             return
         prompt = self._build_system_prompt()
-        if self.preset == "smp" and self.messages:
+        if self.preset in ("smp", "chat") and self.messages:
             prompt += self._runtime_note()
         tools = get_tools(
             self.ultracode, self.permissions.mode.value, self.preset
@@ -203,7 +266,7 @@ class Agent:
             self.messages[0]["content"] = prompt
 
     def _runtime_note(self) -> str:
-        """Minimal preset: give the model the meter it needs to manage context."""
+        """Minimal/chat presets: give the model the meter it needs to manage context."""
         window = max(1, as_int(self.config.context_window, 128_000))
         return (
             f"\n\nRuntime: turn {self._step} · context {self.context_percent}% "
@@ -224,6 +287,7 @@ class Agent:
         self.system_prompt = self._build_system_prompt()
         self.messages = [{"role": "system", "content": self.system_prompt}]
         self.total_usage = Usage()
+        self.generation_seconds = 0.0
         self._trim_notified = False
         self._step = 0
         self.ui.set_context(0, 0)
@@ -232,6 +296,7 @@ class Agent:
         self.session = session
         self.load_messages(messages)
         self.total_usage = Usage()
+        self.generation_seconds = 0.0
         self._trim_notified = False
 
     def set_model(self, model: str) -> None:
@@ -255,10 +320,27 @@ class Agent:
         self._sync_system_prompt()
 
     def set_ultracode(self, enabled: bool) -> None:
-        # The minimal preset never exposes the task tool.
-        self.ultracode = bool(enabled) and self.preset != "smp"
+        # The minimal and chat presets never expose the task tool.
+        self.ultracode = bool(enabled) and self.preset not in ("smp", "chat")
         self.ui.set_effort(self.effort, self.ultracode)
         self._sync_system_prompt()
+
+    def set_preset(self, preset: str) -> None:
+        """Switch preset at runtime (desktop agent-preset switcher)."""
+        raw = str(preset or "").strip().lower()
+        self.preset = "chat" if raw == "chat" else normalize_preset(raw)
+        locked = self.preset in ("smp", "chat")
+        if locked:
+            self.permissions.lock()
+        elif self.permissions.locked:
+            self.permissions.unlock(
+                parse_mode(self.config.permission) or PermissionMode.ASK
+            )
+        self.ultracode = bool(self.ultracode) and not locked
+        self._sync_system_prompt()
+        self.ui.set_preset(self.preset)
+        self.ui.set_permission(self.permissions.label)
+        self.ui.set_effort(self.effort, self.ultracode)
 
     def review_action(self, tool, args, summary, detail):
         from .review import review_action as run_review
@@ -524,8 +606,8 @@ class Agent:
             return
 
     def _prepare_context(self) -> None:
-        if self.preset == "smp":
-            # The minimal preset lets the model manage its own context.
+        if self.preset in ("smp", "chat"):
+            # The minimal prompt lets the model manage its own context.
             return
         window = max(1, as_int(self.config.context_window, 128_000))
         budget = max(2000, int(window * 0.78) - self._tool_tokens)
@@ -540,9 +622,10 @@ class Agent:
         kwargs: dict[str, Any] = {
             "model": self.config.model,
             "messages": api_messages(self.messages),
-            "tools": self.tools,
             "stream": True,
         }
+        if self.tools:
+            kwargs["tools"] = self.tools
         if self.config.temperature is not None:
             kwargs["temperature"] = self.config.temperature
         if self.config.max_tokens:
@@ -595,6 +678,7 @@ class Agent:
         calls: dict[int, dict[str, Any]] = {}
         usage = Usage()
         finish_reason = None
+        stream_started = time.perf_counter()
 
         for chunk in stream:
             if self._cancelled():
@@ -609,6 +693,9 @@ class Agent:
                 usage.completion_tokens = (
                     getattr(chunk_usage, "completion_tokens", None) or usage.completion_tokens
                 )
+                cached = _cached_tokens(chunk_usage)
+                if cached:
+                    usage.cached_prompt_tokens = cached
             choices = getattr(chunk, "choices", None)
             if not choices:
                 continue
@@ -627,7 +714,10 @@ class Agent:
             if isinstance(text, str) and text:
                 content.append(text)
                 self.ui.text(text)
-            for call in getattr(delta, "tool_calls", None) or []:
+            tool_deltas = (
+                getattr(delta, "tool_calls", None) or []
+            ) if self.tools else []
+            for call in tool_deltas:
                 index = getattr(call, "index", None)
                 index = 0 if index is None else index
                 entry = calls.setdefault(
@@ -652,6 +742,7 @@ class Agent:
                     entry["function"]["arguments"] += arguments
 
         text = "".join(content)
+        self.generation_seconds += max(0.0, time.perf_counter() - stream_started)
         tool_calls = [entry for _, entry in sorted(calls.items())]
         for index, call in enumerate(tool_calls, 1):
             if not call.get("id"):

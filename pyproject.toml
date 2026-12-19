@@ -19,12 +19,20 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Pyloid ports its PySide6 stack to Python <3.14; use a 3.10-3.13 interpreter
+# (see README: ela desktop).
+desktop = ["pyloid>=0.27,<0.28"]
 
 [project.scripts]
 ela = "ela.cli:main"
+ela-desktop = "ela.desktop.launch:main"
 
 [tool.setuptools.packages.find]
 include = ["ela*"]
+
+[tool.setuptools.package-data]
+"ela" = ["assets/*"]
+"ela.desktop" = ["web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -168,8 +168,12 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(parser.parse_args(["-std"]).preset, "std")
         self.assertEqual(parser.parse_args(["-smp"]).preset, "smp")
         self.assertIsNone(parser.parse_args([]).preset)
+        self.assertTrue(parser.parse_args(["-chat"]).chat)
+        self.assertFalse(parser.parse_args([]).chat)
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             parser.parse_args(["-std", "-smp"])
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            parser.parse_args(["-std", "-chat"])
 
     def test_explicit_preset_is_persisted(self):
         config = Config(model="from-env", api_key="secret")
@@ -204,21 +208,24 @@ class PresetTests(unittest.TestCase):
     def test_permission_precedence(self):
         config = Config(permission="ask")
         args = SimpleNamespace(permission="readonly", yes=False)
-        self.assertEqual(select_permission(args, "smp", config), "readonly")
+        self.assertEqual(select_permission(args, "std", config), "readonly")
         args = SimpleNamespace(permission=None, yes=True)
         self.assertEqual(select_permission(args, "std", config), "full")
         args = SimpleNamespace(permission=None, yes=False)
-        with mock.patch.dict(os.environ, {"ELA_PERMISSION": ""}):
-            self.assertEqual(select_permission(args, "smp", config), "full")
-            self.assertEqual(select_permission(args, "std", config), "ask")
+        self.assertEqual(select_permission(args, "std", config), "ask")
 
-    def test_env_permission_overrides_minimal_default(self):
-        config = Config(permission="auto")
-        args = SimpleNamespace(permission=None, yes=False)
-        with mock.patch.dict(os.environ, {"ELA_PERMISSION": "ask"}):
-            self.assertEqual(
-                select_permission(args, "smp", config), config.permission
-            )
+    def test_smp_and_chat_are_locked_to_full_access(self):
+        config = Config(permission="ask")
+        args = SimpleNamespace(permission="readonly", yes=False)
+        for preset in ("smp", "chat"):
+            with self.subTest(preset=preset):
+                self.assertEqual(
+                    select_permission(args, preset, config), "full"
+                )
+                with mock.patch.dict(os.environ, {"ELA_PERMISSION": "readonly"}):
+                    self.assertEqual(
+                        select_permission(args, preset, config), "full"
+                    )
 
 
 class MinimalCommandTests(unittest.TestCase):
@@ -238,6 +245,29 @@ class MinimalCommandTests(unittest.TestCase):
     def test_ultracode_is_disabled(self):
         self.run_command("/effort ultracode on")
         self.assertIn("unavailable", " ".join(self.ui.messages))
+
+    def test_chat_mode_disables_goal_and_ultracode(self):
+        self.agent.preset = "chat"
+        self.run_command("/goal do the thing")
+        self.run_command("/effort ultracode on")
+        self.assertTrue(any("chat mode" in m for m in self.ui.messages))
+
+    def test_chat_mode_permissions_are_locked(self):
+        self.agent.preset = "chat"
+        self.agent.permissions = SimpleNamespace(locked=True, label="Auto Mode")
+        self.run_command("/permissions readonly")
+        self.assertIn("not adjustable", " ".join(self.ui.messages))
+        self.assertNotIn("Auto Mode", " ".join(self.ui.messages))
+
+    def test_chat_and_smp_help_hide_permissions_command(self):
+        for preset in ("smp", "chat"):
+            with self.subTest(preset=preset):
+                self.ui.messages.clear()
+                self.agent.preset = preset
+                self.run_command("/help")
+                self.assertFalse(
+                    any("/permissions" in m for m in self.ui.messages)
+                )
 
 
 class InlineLoginTests(unittest.TestCase):

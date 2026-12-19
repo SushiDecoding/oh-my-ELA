@@ -56,7 +56,7 @@ class LayoutMixin:
             multiline=True,
             history=FileHistory(str(HISTORY_PATH)),
             auto_suggest=AutoSuggestFromHistory(),
-            completer=make_slash_completer(),
+            completer=make_slash_completer(lambda: self.preset),
             complete_while_typing=True,
             name="input",
         )
@@ -393,8 +393,11 @@ class LayoutMixin:
         def _cycle_permission(event):
             if self._agent is None:
                 return
-            self._agent.permissions.cycle()
-            self.permission_label = self._agent.permissions.label
+            permissions = self._agent.permissions
+            if getattr(permissions, "locked", False):
+                return
+            permissions.cycle()
+            self.permission_label = permissions.label
             self._append_info(f"permissions → {self.permission_label}")
             self.app.invalidate()
 
@@ -425,15 +428,17 @@ class LayoutMixin:
     def _header_meta_fragments(self) -> list[tuple[str, str]]:
         width = self._term_size()[1]
         cwd = shorten_cwd(self.cwd, max(20, width - 28))
+        hint = (
+            "  /effort depth\n"
+            if self.preset in ("smp", "chat")
+            else "  shift+tab permissions · /effort depth\n"
+        )
         return [
             ("class:header.title", "  oh-my-elagent"),
             ("class:header.meta", f"  v{__version__}\n"),
             ("class:header.meta", f"  cwd  {cwd}\n"),
             ("class:header.meta", "  /help  /login  /model\n"),
-            (
-                "class:header.meta",
-                "  shift+tab permissions · /effort depth\n",
-            ),
+            ("class:header.meta", hint),
         ]
 
     def _footer_fragments(self) -> list[tuple[str, str]]:
@@ -448,13 +453,14 @@ class LayoutMixin:
         identity = self.model if self.logged_in else "not logged in · /login"
         identity_style = "class:footer" if self.logged_in else "class:footer.warn"
         left.append((identity_style, f"  ·  {identity[:30]}"))
-        mode_style = {
-            "Auto Mode": "class:footer.full",
-            "Ask Mode": "class:footer.ask",
-            "Readonly Mode": "class:footer.readonly",
-            "AutoReview Mode": "class:footer.autoreview",
-        }.get(self.permission_label, "class:footer")
-        left.append((mode_style, f"  ·  {self.permission_label}"))
+        if self.preset not in ("smp", "chat"):
+            mode_style = {
+                "Auto Mode": "class:footer.full",
+                "Ask Mode": "class:footer.ask",
+                "Readonly Mode": "class:footer.readonly",
+                "AutoReview Mode": "class:footer.autoreview",
+            }.get(self.permission_label, "class:footer")
+            left.append((mode_style, f"  ·  {self.permission_label}"))
         left.append(("class:footer", f"  ·  {self.effort_level}"))
         if self.ultracode:
             left.append(("class:footer.ultra", "  ·  ultra"))

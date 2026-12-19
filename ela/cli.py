@@ -10,6 +10,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .agent import Agent, friendly_error
@@ -48,12 +49,14 @@ examples:
   ela                              full-screen interactive TUI (last preset)
   ela -std                         standard preset
   ela -smp                         minimal preset (pwsh only, model-managed context)
+  ela -chat                        chat mode (minimal prompt, no tool calls)
   ela --inline                     scrolling REPL
   ela "fix the failing tests"      one-shot
   ela -y "fix the failing tests"   one-shot with Auto Mode
   ela --continue                   resume the latest session here
   ela --resume                     pick a saved session
   ela --tokens                     show the prompt budgets
+  ela desktop                      Pyloid desktop UI (reads CLI sessions)
 
 model configuration (env wins over ~/.ela/config.json):
   OPENAI_API_KEY / ELA_API_KEY
@@ -99,6 +102,13 @@ def build_parser() -> argparse.ArgumentParser:
         const="smp",
         help="minimal preset: 200-word prompt, pwsh only, model-managed context",
     )
+    preset.add_argument(
+        "-chat",
+        "--chat",
+        dest="chat",
+        action="store_true",
+        help="chat mode: minimal preset prompt, no tool calls",
+    )
     parser.add_argument("-m", "--model", help="model id (overrides env/config)")
     parser.add_argument("--base-url", help="OpenAI-compatible API base URL")
     parser.add_argument("-c", "--continue", dest="continue_", action="store_true",
@@ -111,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--permission",
         choices=["auto", "ask", "readonly", "autoreview"],
-        help="permission mode (default: ask)",
+        help="permission mode (default: ask; smp/chat are locked to auto)",
     )
     parser.add_argument(
         "-y",
@@ -210,12 +220,12 @@ def select_preset(args, config: Config) -> str:
 
 
 def select_permission(args, preset: str, config: Config) -> str:
-    """Explicit flags win; the minimal preset defaults to full access."""
+    """Explicit flags win; smp/chat are locked to full access."""
+    if preset in ("smp", "chat"):
+        return "full"
     if getattr(args, "permission", None):
         return args.permission
     if getattr(args, "yes", False):
-        return "full"
-    if preset == "smp" and not os.environ.get("ELA_PERMISSION"):
         return "full"
     return config.permission
 
@@ -257,17 +267,42 @@ def make_login_callback(agent: Agent, ui: UI, config: Config):
     return callback
 
 
-def fetch_models(
+def fetch_model_catalog(
     agent: Agent, timeout: float = MODEL_DISCOVERY_TIMEOUT
-) -> list[str]:
+) -> list[dict[str, Any]]:
+    """List endpoint models with best-effort context window detection."""
+    from .model_info import extract_context_window, infer_context_window
+
     client = agent.client
     if timeout is not None:
         # The SDK's own retries stay off here: discovery must stay snappy, so we
         # do at most one cheap extra attempt instead of the full backoff ladder.
         client = client.with_options(timeout=timeout, max_retries=0)
     policy = RetryPolicy(max_attempts=2, base_delay=0.5, max_delay=2.0)
-    models = retry_call(lambda: client.models.list(), policy=policy)
-    return sorted({model.id for model in models})
+    listing = retry_call(lambda: client.models.list(), policy=policy)
+    entries: dict[str, dict[str, Any]] = {}
+    for model in listing:
+        if isinstance(model, dict):
+            model_id = model.get("id")
+        else:
+            model_id = getattr(model, "id", None)
+        if not model_id:
+            continue
+        name = str(model_id)
+        entry = entries.get(name) or {"id": name, "context_window": None}
+        context = extract_context_window(model)
+        if context is None:
+            context = infer_context_window(name)
+        if context:
+            entry["context_window"] = int(context)
+        entries[name] = entry
+    return [entries[name] for name in sorted(entries)]
+
+
+def fetch_models(
+    agent: Agent, timeout: float = MODEL_DISCOVERY_TIMEOUT
+) -> list[str]:
+    return [entry["id"] for entry in fetch_model_catalog(agent, timeout)]
 
 
 def restore_session_model(agent: Agent, session, ui: UI) -> None:
@@ -377,7 +412,14 @@ def _cmd_exit(arg, agent, ui, config, cwd) -> bool:
 
 def _cmd_help(arg, agent, ui, config, cwd) -> bool:
     ui.info("commands:")
+    hidden = (
+        {"/permissions"}
+        if getattr(agent, "preset", "std") in ("smp", "chat")
+        else set()
+    )
     for name, description in COMMANDS:
+        if name in hidden:
+            continue
         ui.info(f"  {name:<10} {description}")
     ui.info("  !cmd       run a pwsh command and add output to context")
     ui.info("  !!cmd      run a pwsh command without adding context")
@@ -431,6 +473,10 @@ def _cmd_model(arg, agent, ui, config, cwd) -> bool:
 
 
 def _cmd_permissions(arg, agent, ui, config, cwd) -> bool:
+    permissions = agent.permissions
+    if getattr(permissions, "locked", False):
+        ui.warn("permissions are not adjustable in this mode")
+        return True
     if not arg:
         ui.info(f"permissions: {agent.permissions.label}")
         ui.info("  /permissions auto|ask|readonly|autoreview|cycle")
@@ -478,6 +524,9 @@ def _cmd_effort(arg, agent, ui, config, cwd) -> bool:
         if getattr(agent, "preset", "std") == "smp":
             ui.warn("ultracode is unavailable in the minimal preset")
             return True
+        if getattr(agent, "preset", "std") == "chat":
+            ui.warn("ultracode is unavailable in chat mode")
+            return True
         value = bits[1].lower() if len(bits) > 1 else "on"
         enabled = value in ("on", "1", "true", "yes")
         agent.set_ultracode(enabled)
@@ -516,6 +565,9 @@ def _cmd_maxstep(arg, agent, ui, config, cwd) -> bool:
 def _cmd_goal(arg, agent, ui, config, cwd) -> bool:
     if getattr(agent, "preset", "std") == "smp":
         ui.warn("goal is unavailable in the minimal preset")
+        return True
+    if getattr(agent, "preset", "std") == "chat":
+        ui.warn("goal is unavailable in chat mode")
         return True
     if not arg:
         ui.info("usage: /goal <task> — plan and execute this goal once")
@@ -635,11 +687,13 @@ def _cmd_status(arg, agent, ui, config, cwd) -> bool:
     ui.info(f"endpoint  {config.base_url or 'https://api.openai.com/v1 (default)'}")
     ui.info(f"api key   {'set' if config.api_key else 'missing'}")
     preset = getattr(agent, "preset", "std")
-    ui.info(
-        f"preset    {preset} "
-        f"({'minimal · pwsh only' if preset == 'smp' else 'standard'})"
-    )
-    ui.info(f"permission {agent.permissions.label}")
+    label = {
+        "smp": "minimal · pwsh only",
+        "chat": "chat · no tools",
+    }.get(preset, "standard")
+    ui.info(f"preset    {preset} ({label})")
+    if preset not in ("smp", "chat"):
+        ui.info(f"permission {agent.permissions.label}")
     ui.info(
         f"effort    {agent.effort} · ultracode "
         f"{'on' if agent.ultracode else 'off'}"
@@ -786,6 +840,12 @@ def interactive(
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "desktop":
+        from .desktop.launch import main as desktop_main
+
+        return desktop_main(list(argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
     enable_ansi()
@@ -810,6 +870,10 @@ def main(argv: list[str] | None = None) -> int:
 
     config = apply_environment(load_config())
     preset = select_preset(args, config)
+    if getattr(args, "chat", False):
+        # Chat is a runtime-only mode: it reuses the smp prompt with no tools
+        # and never overwrites the persisted preset.
+        preset = "chat"
     if args.model:
         config.model = args.model
     if args.base_url:
@@ -820,7 +884,10 @@ def main(argv: list[str] | None = None) -> int:
         config.show_reasoning = False
     permission_value = select_permission(args, preset, config)
     permission_mode = parse_mode(permission_value) or PermissionMode.ASK
-    permissions = PermissionManager(cwd, permission_mode)
+    permissions_locked = preset in ("smp", "chat")
+    permissions = PermissionManager(
+        cwd, permission_mode, locked=permissions_locked
+    )
     logged_in = has_credentials(config)
 
     # Resolve the session first so the full-screen UI can render its history.
@@ -942,15 +1009,10 @@ def main(argv: list[str] | None = None) -> int:
     ui.set_permission(permissions.label)
     ui.set_effort(agent.effort, agent.ultracode)
     ui.set_preset(preset)
-    if (
-        preset == "smp"
-        and permission_mode == PermissionMode.FULL
-        and not (args.permission or args.yes or os.environ.get("ELA_PERMISSION"))
-        and not args.json
-    ):
-        ui.warn("minimal preset · Auto Mode (full access)")
     if isinstance(ui, TerminalUI):
         def cycle_permission() -> None:
+            if permissions.locked:
+                return
             permissions.cycle()
             ui.set_permission(permissions.label)
 
@@ -982,6 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
             fallback.set_effort(agent.effort, agent.ultracode)
 
             def cycle_fallback_permission() -> None:
+                if permissions.locked:
+                    return
                 permissions.cycle()
                 fallback.set_permission(permissions.label)
 

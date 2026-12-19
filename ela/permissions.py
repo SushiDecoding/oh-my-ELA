@@ -73,15 +73,36 @@ def next_mode(mode: PermissionMode) -> PermissionMode:
 
 
 class PermissionManager:
-    def __init__(self, cwd: Path, mode: PermissionMode = PermissionMode.ASK):
+    def __init__(
+        self,
+        cwd: Path,
+        mode: PermissionMode = PermissionMode.ASK,
+        locked: bool = False,
+    ):
         self.cwd = cwd.resolve()
-        self.mode = mode
+        self.locked = bool(locked)
+        self.mode = PermissionMode.FULL if self.locked else mode
         self._approval_lock = threading.Lock()
 
+    def lock(self) -> None:
+        """Pin Auto Mode (full access); smp/chat cannot change permissions."""
+        self.locked = True
+        self.mode = PermissionMode.FULL
+
+    def unlock(self, mode: PermissionMode | None = None) -> None:
+        """Release the lock, optionally restoring a mode (desktop preset switch)."""
+        self.locked = False
+        if mode is not None:
+            self.mode = mode
+
     def set_mode(self, mode: PermissionMode) -> None:
+        if self.locked:
+            return
         self.mode = mode
 
     def cycle(self) -> PermissionMode:
+        if self.locked:
+            return self.mode
         self.mode = next_mode(self.mode)
         return self.mode
 

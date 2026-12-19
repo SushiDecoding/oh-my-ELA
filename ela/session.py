@@ -35,6 +35,7 @@ class SessionInfo:
     created: str
     messages: int
     snippet: str
+    updated: str = ""
 
 
 class NullSession:
@@ -171,6 +172,17 @@ def _read_messages(path: Path) -> list[dict[str, Any]]:
     return messages
 
 
+def _mtime_stamp(path: Path) -> str:
+    try:
+        return (
+            datetime.fromtimestamp(path.stat().st_mtime)
+            .astimezone()
+            .isoformat(timespec="seconds")
+        )
+    except OSError:
+        return ""
+
+
 def _read_info(path: Path) -> SessionInfo | None:
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -186,14 +198,16 @@ def _read_info(path: Path) -> SessionInfo | None:
             break
     if len(snippet) > 80:
         snippet = snippet[:77] + "..."
+    created = meta.get("created", "")
     return SessionInfo(
         id=meta.get("id") or path.stem,
         path=path,
         cwd=meta.get("cwd", ""),
         model=meta.get("model", ""),
-        created=meta.get("created", ""),
+        created=created,
         messages=len(messages),
         snippet=snippet,
+        updated=meta.get("updated") or _mtime_stamp(path) or created,
     )
 
 
@@ -226,6 +240,34 @@ def latest_session(cwd: Path) -> SessionInfo | None:
     return sessions[0] if sessions else None
 
 
+def list_all_sessions(limit: int = 500) -> list[SessionInfo]:
+    """Every saved session across all workspaces, newest first."""
+    ensure_home()
+    if not SESSIONS_DIR.is_dir():
+        return []
+    paths = sorted(
+        SESSIONS_DIR.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True
+    )
+    infos: list[SessionInfo] = []
+    for path in paths:
+        if len(infos) >= limit:
+            break
+        info = _read_info(path)
+        if info and info.messages:
+            infos.append(info)
+    return infos
+
+
+def read_messages(path: Path) -> list[dict[str, Any]]:
+    """Public wrapper around the session transcript reader."""
+    return _read_messages(path)
+
+
+def load_session_info(path: Path) -> SessionInfo | None:
+    """Read one session's metadata/snippet from any JSONL path (e.g. archive)."""
+    return _read_info(path)
+
+
 def open_session(info: SessionInfo) -> Session:
     model = info.model
     session = Session(Path(info.cwd), model=model, session_id=info.id)
@@ -236,4 +278,17 @@ def resume_by_id(cwd: Path, session_id: str) -> Session | None:
     for info in list_sessions(cwd, limit=500):
         if info.id == session_id or info.id.startswith(session_id):
             return open_session(info)
+    return None
+
+
+def find_session(session_id: str) -> SessionInfo | None:
+    """Locate a session by exact or prefix id, regardless of workspace."""
+    if not session_id:
+        return None
+    for info in list_all_sessions(limit=2000):
+        if info.id == session_id:
+            return info
+    for info in list_all_sessions(limit=2000):
+        if info.id.startswith(session_id):
+            return info
     return None

@@ -7,13 +7,14 @@ import json
 import os
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import urlsplit
 
 ELA_HOME = Path(os.environ.get("ELA_HOME", Path.home() / ".ela")).expanduser()
 CONFIG_PATH = ELA_HOME / "config.json"
 SESSIONS_DIR = ELA_HOME / "sessions"
+ARCHIVE_DIR = ELA_HOME / "archive"
 HISTORY_PATH = ELA_HOME / "history"
 
 PRESETS = ("std", "smp")
@@ -39,13 +40,20 @@ class Config:
     context_window: int = 128_000
     max_steps: int = 0  # 0 = no limit
     stream_usage: bool = True
-    verbose: bool = False
+    verbose: bool = True
     show_reasoning: bool = True  # stream the model's chain of thought
     timeout: float = 300.0
     permission: str = "ask"
     max_retries: int = 3
     retry_base_delay: float = 1.0
     retry_max_delay: float = 20.0
+    effort: str = "medium"
+    ultracode: bool = False
+    theme: str = ""  # desktop UI preferences (empty = unset)
+    palette: str = ""
+    display_name: str = ""
+    avatar: str = ""
+    logins: list[dict] = field(default_factory=list)  # saved model login records
 
     def retry_policy(self) -> RetryPolicy:
         """Map the retry fields onto a RetryPolicy (see .retry)."""
@@ -75,12 +83,24 @@ def _as_float(value: object, default: float) -> float:
 def ensure_home() -> None:
     ELA_HOME.mkdir(parents=True, exist_ok=True)
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
 
 
-_STRING_FIELDS = {"model", "base_url", "api_key", "permission", "preset"}
+_STRING_FIELDS = {
+    "model",
+    "base_url",
+    "api_key",
+    "permission",
+    "preset",
+    "effort",
+    "theme",
+    "palette",
+    "display_name",
+    "avatar",
+}
 _INT_FIELDS = {"context_window", "max_steps", "max_retries", "max_tokens"}
 _FLOAT_FIELDS = {"temperature", "timeout", "retry_base_delay", "retry_max_delay"}
-_BOOL_FIELDS = {"stream_usage", "verbose", "show_reasoning"}
+_BOOL_FIELDS = {"stream_usage", "verbose", "show_reasoning", "ultracode"}
 
 
 def _coerce_config_value(
@@ -108,6 +128,10 @@ def _coerce_config_value(
     if key in _STRING_FIELDS:
         if isinstance(value, str):
             return value, True
+        return default, False
+    if key == "logins":
+        if isinstance(value, list):
+            return [dict(item) for item in value if isinstance(item, dict)], True
         return default, False
     return default, True
 

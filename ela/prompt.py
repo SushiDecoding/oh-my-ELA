@@ -264,6 +264,8 @@ def get_tools(
     permission: str | None = None,
     preset: str = "std",
 ) -> list[dict]:
+    if preset == "chat":
+        return []
     if preset == "smp":
         return [tool for tool in TOOLS if tool["function"]["name"] == "pwsh"]
     tools = (
@@ -332,12 +334,15 @@ def build_system_prompt(
     preset: str = "std",
 ) -> str:
     os_name = f"{platform.system()} {platform.release()}".strip()
-    if preset == "smp":
-        return MINIMAL_SYSTEM_PROMPT.format(
+    if preset in ("smp", "chat"):
+        prompt = MINIMAL_SYSTEM_PROMPT.format(
             cwd=str(cwd),
             os_name=os_name,
             today=date.today().isoformat(),
         )
+        if effort:
+            prompt += f"\nEffort: {EFFORT_LINES.get(effort, effort)}"
+        return prompt
     if context is None:
         context = read_project_context(cwd)
     prompt = SYSTEM_PROMPT.format(

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-palette="deepseek">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ela desktop</title>
+    <link rel="icon" href="/favicon.ico" />
+    <link rel="stylesheet" href="/static/tokens.css" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/components.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-top">
+          <button class="brand" id="brand-btn" title="ela desktop">
+            <img class="brand-logo" src="/static/logo.svg" alt="ELA" width="28" height="28" />
+            <span class="brand-name">ela</span>
+            <span class="brand-pill">DESKTOP</span>
+          </button>
+          <button class="icon-btn sidebar-toggle" id="sidebar-toggle" title="收起 / 展开左侧栏">
+            <span data-icon="panel"></span>
+          </button>
+        </div>
+        <nav class="side-nav" id="side-nav"></nav>
+        <div class="workspace-head">
+          <span class="section-label">工作区</span>
+          <span class="ws-actions">
+            <button class="icon-btn sm" id="ws-refresh" title="刷新 CLI 会话记录"><span data-icon="refresh"></span></button>
+            <button class="icon-btn sm" id="ws-collapse" title="折叠 / 展开全部工作区"><span data-icon="fold"></span></button>
+            <button class="icon-btn sm" id="ws-add" title="打开其他目录"><span data-icon="folder-plus"></span></button>
+          </span>
+        </div>
+        <div class="projects" id="projects"></div>
+        <div class="sidebar-foot">
+          <button class="account" id="account-btn" title="账户与外观设置">
+            <span class="avatar" id="avatar">E</span>
+            <span class="account-text">
+              <span class="account-name" id="account-name">ela</span>
+              <span class="account-sub" id="account-sub">未登录</span>
+            </span>
+            <span class="chev" data-icon="chevron-down"></span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main" id="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="session-title" id="session-title-btn" title="当前会话">
+              <span id="session-title-text">新会话</span>
+              <span class="chev" data-icon="chevron-down"></span>
+            </button>
+            <button class="mode-badge" id="top-mode" title="切换 agent 预设">
+              <span data-icon="spark"></span>
+              <span id="top-mode-label">标准模式</span>
+            </button>
+          </div>
+          <div class="topbar-right">
+            <button class="icon-btn" id="btn-theme" title="切换明暗外观"><span data-icon="theme"></span></button>
+            <button class="icon-btn" id="btn-export" title="导出 Markdown"><span data-icon="download"></span></button>
+            <button class="icon-btn" id="btn-sidebar" title="展开右侧栏" aria-pressed="false"><span data-icon="panel"></span></button>
+          </div>
+        </header>
+
+        <div class="scroll-area" id="scroll-area">
+          <section class="home-view" id="home-view">
+            <div class="home-inner">
+              <div class="hero">
+                <h1 id="hero-greeting">What's up next?</h1>
+                <button class="icon-btn sm hero-edit" id="hero-edit" title="修改名称与头像"><span data-icon="edit"></span></button>
+              </div>
+              <section class="usage-panel" id="usage-panel">
+                <div class="panel-head">
+                  <div class="panel-tabs">
+                    <button class="ptab active" data-usage-tab="overview">概览</button>
+                    <button class="ptab" data-usage-tab="models">模型</button>
+                  </div>
+                  <div class="range-tabs">
+                    <button class="range active" data-range="all">全部</button>
+                    <button class="range" data-range="30d">30 天</button>
+                    <button class="range" data-range="7d">7 天</button>
+                  </div>
+                </div>
+                <div class="usage-overview" id="usage-overview">
+                  <div class="stats-grid">
+                    <div class="stat"><span class="stat-label">会话数</span><span class="stat-value" id="stat-sessions">—</span></div>
+                    <div class="stat"><span class="stat-label">消息数</span><span class="stat-value" id="stat-messages">—</span></div>
+                    <div class="stat"><span class="stat-label">Token 总量</span><span class="stat-value" id="stat-tokens">—</span></div>
+                    <div class="stat"><span class="stat-label">活跃天数</span><span class="stat-value" id="stat-days">—</span></div>
+                    <div class="stat"><span class="stat-label">高峰时段</span><span class="stat-value" id="stat-peak">—</span></div>
+                    <div class="stat"><span class="stat-label">最常用模型</span><span class="stat-value" id="stat-model">—</span></div>
+                  </div>
+                  <div class="heat-grid" id="heat-grid"></div>
+                  <div class="fun-line" id="fun-line">读取 CLI 会话记录…</div>
+                </div>
+                <div class="usage-models hidden" id="usage-models"></div>
+              </section>
+            </div>
+          </section>
+
+          <section class="chat-view" id="chat-view">
+            <div class="chat-inner">
+              <div id="transcript" class="transcript"></div>
+            </div>
+          </section>
+        </div>
+
+        <div class="composer-zone" id="composer-zone">
+          <div class="composer-max">
+            <div class="composer-chips">
+              <button class="chip" id="chip-workspace" title="切换工作区">
+                <span data-icon="folder"></span>
+                <span id="chip-workspace-label">workspace</span>
+              </button>
+              <button class="chip" id="chip-preset" title="切换 agent 预设">
+                <span data-icon="spark"></span>
+                <span id="chip-preset-label">标准模式</span>
+                <span class="chev" data-icon="chevron-down"></span>
+              </button>
+            </div>
+            <div class="composer-card" id="composer-card">
+              <div class="composer-suggest hidden" id="suggest"></div>
+              <textarea id="input" rows="1" spellcheck="false" placeholder="描述任务或提出问题"></textarea>
+              <div class="composer-controls">
+                <button class="icon-btn sm" id="btn-slash" title="命令列表">/</button>
+                <div class="controls-right">
+                  <span class="composer-hint" id="composer-hint"></span>
+                  <button class="send-btn" id="send-btn" title="发送"></button>
+                </div>
+              </div>
+            </div>
+            <div class="composer-footer">
+              <div class="footer-left">
+                <button class="foot-btn" id="chip-permission" title="权限模式">
+                  <span class="perm-ico" data-icon="edit"></span>
+                  <span id="permission-label">工作区内修改</span>
+                </button>
+                <button class="foot-btn icon-only" id="btn-more" title="更多操作">
+                  <span data-icon="plus"></span>
+                </button>
+              </div>
+              <div class="footer-right">
+                <button class="foot-btn model-btn" id="chip-model" title="切换模型">
+                  <span id="model-label">—</span>
+                </button>
+                <button class="foot-btn effort-btn" id="chip-effort" title="思考深度与 ultracode">
+                  <span id="effort-label">High</span>
+                </button>
+                <button class="ctx-ring" id="ctx-ring" title="上下文占用">
+                  <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                    <circle cx="10" cy="10" r="7.5" fill="none" stroke="var(--border-2)" stroke-width="2"></circle>
+                    <circle id="ctx-arc" cx="10" cy="10" r="7.5" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-dasharray="47.1" stroke-dashoffset="47.1" transform="rotate(-90 10 10)"></circle>
+                  </svg>
+                  <span id="ctx-label">0%</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <aside id="right-sidebar" class="right-sidebar" aria-label="右侧边栏">
+        <div class="rs-inner">
+          <div class="rs-head">
+            <div class="rs-tabs" role="tablist">
+              <button class="rs-tab active" data-rs-tab="files" role="tab" title="查看模型产出的文件">
+                <span data-icon="file"></span><span>文件</span>
+              </button>
+              <button class="rs-tab" data-rs-tab="terminal" role="tab" title="在工作区打开终端">
+                <span data-icon="terminal"></span><span>终端</span>
+              </button>
+            </div>
+            <span class="rs-workspace" id="rs-workspace"></span>
+          </div>
+          <div class="rs-body">
+            <section class="rs-pane" id="rs-files-pane" role="tabpanel">
+              <div class="rs-files-bar">
+                <span class="rs-label">模型产出的文件</span>
+                <span class="rs-count" id="rs-files-count"></span>
+                <button class="icon-btn sm" id="rs-files-refresh" title="刷新文件列表"><span data-icon="refresh"></span></button>
+              </div>
+              <div class="rs-file-list" id="rs-file-list"></div>
+              <div class="rs-preview" id="rs-preview"></div>
+            </section>
+            <section class="rs-pane hidden" id="rs-terminal-pane" role="tabpanel">
+              <div class="rs-term-head">
+                <span class="rs-label">PowerShell · <span id="rs-term-cwd"></span></span>
+                <button class="icon-btn sm" id="rs-term-clear" title="清空终端"><span data-icon="trash"></span></button>
+              </div>
+              <div class="rs-term-output" id="rs-term-output"></div>
+              <form class="rs-term-form" id="rs-term-form" autocomplete="off">
+                <span class="rs-term-prompt">&gt;</span>
+                <input id="rs-term-input" type="text" spellcheck="false" placeholder="输入命令，Enter 执行" />
+                <button class="icon-btn sm" type="submit" id="rs-term-run" title="执行"><span data-icon="send"></span></button>
+                <button class="icon-btn sm hidden" type="button" id="rs-term-stop" title="停止"><span data-icon="stop"></span></button>
+              </form>
+            </section>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div id="popover-root"></div>
+    <div id="modal-root"></div>
+    <div id="toast-root"></div>
+    <script src="/static/markdown.js"></script>
+    <script src="/static/ui-kit.js"></script>
+    <script src="/static/overlays.js"></script>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
